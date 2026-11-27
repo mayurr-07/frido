@@ -378,6 +378,70 @@ export const csvBatchRelations = relations(csvBatches, ({ many }) => ({
   reports: many(reports),
 }));
 
+/* -------------------------------------------------------- master products */
+/**
+ * Canonical, deduplicated product catalogue.
+ * Populated by the seed script from the latest imported_products record
+ * per unique product_code. Never batch-scoped — provides fast SKU lookup.
+ */
+export const masterProducts = pgTable(
+  "master_products",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    productCode: text("product_code").notNull(),
+    name: text("name"),
+    scanIdentifier: text("scan_identifier"),
+    categoryCode: text("category_code"),
+    brand: text("brand"),
+    color: text("color"),
+    size: text("size"),
+    lengthMm: text("length_mm"),
+    widthMm: text("width_mm"),
+    heightMm: text("height_mm"),
+    weightG: text("weight_g"),
+    basePrice: numeric("base_price", { precision: 12, scale: 2 }),
+    costPrice: numeric("cost_price", { precision: 12, scale: 2 }),
+    mrp: numeric("mrp", { precision: 12, scale: 2 }),
+    enabled: boolean("enabled"),
+    type: text("type"),
+    catalogCategory: text("catalog_category"),
+    rawData: jsonb("raw_data").$type<Record<string, string>>().notNull().default({}),
+    isValid: boolean("is_valid").notNull().default(true),
+    validationIssues: jsonb("validation_issues").$type<string[]>().notNull().default([]),
+    importedFromBatchId: uuid("imported_from_batch_id").references(() => csvBatches.id, {
+      onDelete: "set null",
+    }),
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("master_products_code_unique").on(t.productCode),
+    index("master_products_scan_id_idx").on(t.scanIdentifier),
+    index("master_products_category_idx").on(t.categoryCode),
+  ]
+);
+
+/* -------------------------------------------------- custom sticker templates */
+export const customStickerTemplates = pgTable(
+  "custom_sticker_templates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    /** JSON layout descriptor: { width_mm, height_mm, fields: [...] } */
+    layoutConfig: jsonb("layout_config").$type<Record<string, unknown>>().notNull().default({}),
+    /** JSON field config: mapping of fieldKey → { label, x, y, fontSize, fontWeight, align } */
+    fieldConfig: jsonb("field_config").$type<Record<string, unknown>>().notNull().default({}),
+    isPublished: boolean("is_published").notNull().default(false),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("custom_sticker_templates_created_by_idx").on(t.createdBy),
+    index("custom_sticker_templates_created_at_idx").on(t.createdAt),
+  ]
+);
+
 export type UserRow = typeof users.$inferSelect;
 export type StickerDocumentRow = typeof stickerDocuments.$inferSelect;
 export type StickerReferenceRow = typeof stickerReferences.$inferSelect;
@@ -387,3 +451,5 @@ export type MatchResultRow = typeof matchResults.$inferSelect;
 export type ReviewDecisionRow = typeof reviewDecisions.$inferSelect;
 export type AuditEventRow = typeof auditEvents.$inferSelect;
 export type ReportRow = typeof reports.$inferSelect;
+export type MasterProductRow = typeof masterProducts.$inferSelect;
+export type CustomStickerTemplateRow = typeof customStickerTemplates.$inferSelect;

@@ -1,17 +1,21 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   AlertTriangle,
   BookMarked,
   CheckCircle2,
+  Copy,
   Eye,
   FilePlus2,
   FileText,
   Fingerprint,
   Info,
   Loader2,
+  Pencil,
+  Plus,
+  Trash2,
   UploadCloud,
   X,
 } from "lucide-react";
@@ -24,7 +28,19 @@ import { SearchInput } from "@/components/shared/SearchInput";
 import { Pagination } from "@/components/shared/Pagination";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { StickerDetailDrawer } from "@/components/stickers/StickerDetailDrawer";
+import { StickerPreviewModal } from "@/components/stickers/StickerPreviewModal";
+import { CustomStickerEditor, type TemplateField } from "@/components/stickers/CustomStickerEditor";
 import { formatCurrency, formatShortDate } from "@/lib/utils";
+
+interface CustomTemplate {
+  id: string;
+  name: string;
+  layoutConfig: { widthMm: number; heightMm: number };
+  fieldConfig: Record<string, unknown>;
+  isPublished: boolean;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
 
 export default function StickerLibraryPage() {
   const { stickers, user, uploadStickerDocument, pushToast } = useFridoStore();
@@ -39,6 +55,54 @@ export default function StickerLibraryPage() {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Custom sticker templates
+  const [customTemplates, setCustomTemplates] = useState<CustomTemplate[]>([]);
+  const [templatesLoading, setTemplatesLoading] = useState(true);
+  const [createEditorOpen, setCreateEditorOpen] = useState(false);
+  const [editingTemplate, setEditingTemplate] = useState<CustomTemplate | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch("/api/stickers/custom");
+        if (res.ok && !cancelled) {
+          const data = (await res.json()) as { templates: CustomTemplate[] };
+          setCustomTemplates(data.templates);
+        }
+      } finally {
+        if (!cancelled) setTemplatesLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleDeleteTemplate = useCallback(async (id: string) => {
+    if (!confirm("Delete this custom sticker template? This cannot be undone.")) return;
+    try {
+      await fetch(`/api/stickers/custom/${id}`, { method: "DELETE" });
+      setCustomTemplates((prev) => prev.filter((t) => t.id !== id));
+    } catch { }
+  }, []);
+
+  const handleDuplicateTemplate = useCallback(async (tpl: CustomTemplate) => {
+    try {
+      const res = await fetch(`/api/stickers/custom/${encodeURIComponent(tpl.id)}/duplicate`, {
+        method: "POST",
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { template: CustomTemplate };
+      setCustomTemplates((prev) => [data.template, ...prev]);
+      pushToast({
+        title: "Template duplicated",
+        description: `Created independent copy "${data.template.name}".`,
+        variant: "success",
+      });
+    } catch {}
+  }, [pushToast]);
 
   const handleDocxUpload = async (file: File) => {
     setUploading(true);
@@ -98,10 +162,10 @@ export default function StickerLibraryPage() {
         const family = s.stickerIdentifier.includes("-INS-")
           ? "Insoles & Footwear"
           : s.stickerIdentifier.includes("-SIT-")
-          ? "Seat & Lumbar Cushions"
-          : s.stickerIdentifier.includes("-SLP-")
-          ? "Sleep & Pillows"
-          : "Posture & Mobility";
+            ? "Seat & Lumbar Cushions"
+            : s.stickerIdentifier.includes("-SLP-")
+              ? "Sleep & Pillows"
+              : "Posture & Mobility";
         if (family !== productFilter) return false;
       }
       if (q) {
@@ -129,16 +193,26 @@ export default function StickerLibraryPage() {
     >
       <PageHeader
         title="Sticker Library"
-        subtitle="Manage and inspect the permanent Frido product sticker references."
+        subtitle="Manage and inspect the permanent Frido product sticker references, and create your own custom sticker templates."
         actions={
-          <button
-            type="button"
-            onClick={() => setAdminModalOpen(true)}
-            className="inline-flex items-center gap-2 rounded-[9px] border border-[#DCDCD7] bg-white px-4 py-2 text-xs font-semibold text-[#171717] transition-colors hover:bg-[#F5F5F2]"
-          >
-            <FilePlus2 className="h-4 w-4" />
-            Admin: Import Reference DOCX
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => { setCreateEditorOpen(true); setEditingTemplate(null); }}
+              className="inline-flex items-center gap-2 rounded-[9px] bg-[#FCD10C] px-4 py-2 text-xs font-semibold text-[#171717] transition-colors hover:bg-[#f0c40a]"
+            >
+              <Plus className="h-4 w-4" />
+              Create New Sticker
+            </button>
+            <button
+              type="button"
+              onClick={() => setAdminModalOpen(true)}
+              className="inline-flex items-center gap-2 rounded-[9px] border border-[#DCDCD7] bg-white px-4 py-2 text-xs font-semibold text-[#171717] transition-colors hover:bg-[#F5F5F2]"
+            >
+              <FilePlus2 className="h-4 w-4" />
+              Admin: Import Reference DOCX
+            </button>
+          </div>
         }
       />
 
@@ -295,11 +369,10 @@ export default function StickerLibraryPage() {
                       <td className="max-w-[260px] px-4 py-3">
                         <p className="truncate font-mono text-xs text-[#171717]">{doc.documentName}</p>
                         <span
-                          className={`mt-1 inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
-                            doc.documentSource === "seed_demo"
-                              ? "border-[#EAEAE7] bg-[#F5F5F2] text-[#666666]"
-                              : "border-[#CBE7D5] bg-[#EAF5EE] text-[#16834A]"
-                          }`}
+                          className={`mt-1 inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${doc.documentSource === "seed_demo"
+                            ? "border-[#EAEAE7] bg-[#F5F5F2] text-[#666666]"
+                            : "border-[#CBE7D5] bg-[#EAF5EE] text-[#16834A]"
+                            }`}
                         >
                           {doc.documentSource === "seed_demo" ? "Demonstration reference" : "Uploaded DOCX"}
                           {doc.missingFields.length > 0 ? ` · ${doc.missingFields.length} missing` : ""}
@@ -327,14 +400,16 @@ export default function StickerLibraryPage() {
                         className="px-4 py-3 text-right whitespace-nowrap"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <button
-                          type="button"
-                          onClick={() => setSelectedSticker(doc)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#EAEAE7] bg-white px-2.5 py-1 text-xs font-medium text-[#171717] hover:border-[#171717] hover:bg-[#F5F5F2]"
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                          Inspect
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <StickerPreviewModal sticker={doc} />
+                          <button
+                            type="button"
+                            onClick={() => setSelectedSticker(doc)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#EAEAE7] bg-white px-2.5 py-1 text-xs font-medium text-[#171717] hover:border-[#171717] hover:bg-[#F5F5F2]"
+                          >
+                            Inspect
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -361,6 +436,157 @@ export default function StickerLibraryPage() {
         sticker={selectedSticker}
         onClose={() => setSelectedSticker(null)}
       />
+
+      {/* My Created Stickers Section */}
+      <div className="rounded-2xl border border-[#EAEAE7] bg-white">
+        <div className="flex items-center justify-between border-b border-[#EAEAE7] px-5 py-3.5">
+          <div>
+            <h2 className="text-sm font-semibold text-[#171717]">My Created Stickers</h2>
+            <p className="text-xs text-[#666666]">Custom sticker templates you have designed</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => { setCreateEditorOpen(true); setEditingTemplate(null); }}
+            className="inline-flex items-center gap-1.5 rounded-[9px] bg-[#FCD10C] px-3.5 py-2 text-xs font-semibold text-[#171717] transition-colors hover:bg-[#f0c40a]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Create New Sticker
+          </button>
+        </div>
+
+        {templatesLoading ? (
+          <div className="flex items-center justify-center p-10">
+            <Loader2 className="h-5 w-5 animate-spin text-[#AAAAAA]" />
+          </div>
+        ) : customTemplates.length === 0 ? (
+          <div className="p-6">
+            <EmptyState
+              icon={Fingerprint}
+              title="No custom sticker templates yet"
+              description="Create your first template using the editor. Templates can be used to generate branded price stickers for any product."
+              action={
+                <button
+                  type="button"
+                  onClick={() => { setCreateEditorOpen(true); setEditingTemplate(null); }}
+                  className="inline-flex items-center gap-1.5 rounded-[9px] bg-[#FCD10C] px-4 py-2 text-xs font-semibold text-[#171717] hover:bg-[#f0c40a]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Create New Sticker
+                </button>
+              }
+            />
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="border-b border-[#EAEAE7] bg-[#FAFAF8] text-[#666666]">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">Template Name</th>
+                  <th className="px-4 py-3 font-semibold">Dimensions</th>
+                  <th className="px-4 py-3 font-semibold">Fields</th>
+                  <th className="px-4 py-3 font-semibold">Created</th>
+                  <th className="px-4 py-3 text-right font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EAEAE7]">
+                {customTemplates.map((tpl) => (
+                  <tr key={tpl.id} className="hover:bg-[#FAFAF8]">
+                    <td className="px-4 py-3 font-medium text-[#171717]">{tpl.name}</td>
+                    <td className="px-4 py-3 text-[#666666]">
+                      {tpl.layoutConfig.widthMm}mm × {tpl.layoutConfig.heightMm}mm
+                    </td>
+                    <td className="px-4 py-3 text-[#666666]">
+                      {Object.keys(tpl.fieldConfig).length} field(s)
+                    </td>
+                    <td className="px-4 py-3 text-[#666666]">
+                      {tpl.createdAt ? formatShortDate(tpl.createdAt) : "—"}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleDuplicateTemplate(tpl)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#EAEAE7] bg-white px-2.5 py-1 text-xs font-medium text-[#171717] hover:border-[#171717] hover:bg-[#F5F5F2]"
+                        >
+                          <Copy className="h-3 w-3" />
+                          Duplicate
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { setEditingTemplate(tpl); setCreateEditorOpen(true); }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#EAEAE7] bg-white px-2.5 py-1 text-xs font-medium text-[#171717] hover:border-[#171717] hover:bg-[#F5F5F2]"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteTemplate(tpl.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#F6C8C8] bg-white px-2.5 py-1 text-xs font-medium text-[#B93838] hover:bg-[#FDECEC]"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Create / Edit Custom Sticker Template Modal */}
+      {createEditorOpen && (
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-black/40 backdrop-blur-sm"
+            onClick={() => setCreateEditorOpen(false)}
+            aria-hidden
+          />
+          <div
+            className="fixed inset-x-4 top-[4vh] z-50 mx-auto max-h-[92vh] max-w-5xl overflow-y-auto rounded-2xl border border-[#EAEAE7] bg-white p-6 shadow-2xl"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="mb-5 flex items-center justify-between">
+              <h2 className="text-base font-semibold text-[#171717]">
+                {editingTemplate ? "Edit Sticker Template" : "Create New Sticker Template"}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setCreateEditorOpen(false)}
+                className="rounded-lg p-1.5 text-[#666666] hover:bg-[#F5F5F2]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <CustomStickerEditor
+              initial={editingTemplate ? {
+                id: editingTemplate.id,
+                name: editingTemplate.name,
+                layoutConfig: editingTemplate.layoutConfig,
+                fieldConfig: editingTemplate.fieldConfig as Record<string, Omit<TemplateField, "fieldKey">>,
+              } : undefined}
+              onSaved={(tpl) => {
+                setCustomTemplates((prev) => {
+                  const idx = prev.findIndex((t) => t.id === tpl.id);
+                  if (idx >= 0) {
+                    const next = [...prev];
+                    next[idx] = tpl as unknown as CustomTemplate;
+                    return next;
+                  }
+                  return [tpl as unknown as CustomTemplate, ...prev];
+                });
+                setCreateEditorOpen(false);
+                setEditingTemplate(null);
+              }}
+              onCancel={() => { setCreateEditorOpen(false); setEditingTemplate(null); }}
+            />
+          </div>
+        </>
+      )}
 
       {/* Future Admin Import Modal */}
       {adminModalOpen && (

@@ -28,6 +28,8 @@ import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { TableLoadingSkeleton } from "@/components/shared/LoadingSkeleton";
 import { StickerDetailDrawer } from "@/components/stickers/StickerDetailDrawer";
+import { StickerPreviewModal } from "@/components/stickers/StickerPreviewModal";
+import { compareProductWithSticker } from "@/server/matching/fieldComparator";
 import { cn, formatCurrency, formatDateTime } from "@/lib/utils";
 
 function ReviewMatchesContent() {
@@ -112,6 +114,67 @@ function ReviewMatchesContent() {
     }
     return currentMatch.matchedSticker ?? currentMatch.candidateStickers[0] ?? null;
   }, [currentMatch, selectedCandidateId, stickers]);
+
+  // Recompute attribute comparisons live whenever the reviewer selects a different candidate sticker
+  const displayedComparisons = useMemo(() => {
+    if (!currentMatch) return [];
+    if (!activeSticker || (!selectedCandidateId && currentMatch.attributeComparisons.length > 0)) {
+      return currentMatch.attributeComparisons;
+    }
+    const summary = compareProductWithSticker(
+      {
+        productCode: currentMatch.product.productCode,
+        name: currentMatch.product.name,
+        scanIdentifier: currentMatch.product.scanIdentifier,
+        categoryCode: currentMatch.product.categoryCode,
+        brand: currentMatch.product.brand,
+        color: currentMatch.product.color,
+        size: currentMatch.product.size,
+        dimensions: currentMatch.product.dimensions,
+        lengthCm: currentMatch.product.lengthCm,
+        widthCm: currentMatch.product.widthCm,
+        heightCm: currentMatch.product.heightCm,
+        weightG: currentMatch.product.weightG,
+        mrp: currentMatch.product.mrp,
+        type: currentMatch.product.type,
+        catalogCategory: currentMatch.product.catalogCategory,
+        rawData: currentMatch.product.rawData,
+      },
+      {
+        id: activeSticker.id,
+        stickerIdentifier: activeSticker.stickerIdentifier,
+        productName: activeSticker.productName,
+        commonName: activeSticker.commonName,
+        netQuantity: activeSticker.netQuantity,
+        dimensions: activeSticker.dimensions,
+        manufacturingMonthYear: activeSticker.manufacturingMonthYear,
+        batchNumber: activeSticker.batchNumber,
+        packagedBy: activeSticker.packagedBy,
+        marketedBy: activeSticker.marketedBy,
+        countryOfOrigin: activeSticker.countryOfOrigin,
+        mrp: activeSticker.mrp,
+        customerCare: activeSticker.customerCareDetails,
+        colorVariant: activeSticker.colorVariant,
+        sizeVariant: activeSticker.sizeVariant,
+        category: activeSticker.category,
+        familyKey: activeSticker.familyKey,
+        extractionStatus: activeSticker.extractionStatus,
+      }
+    );
+    const mapStatus = (s: string, key: string) => {
+      if (s === "MATCH") return "match";
+      if (s === "MISMATCH") return key === "mrp" ? "conflict" : "differs";
+      return "missing";
+    };
+    return summary.rows
+      .filter((r) => r.status !== "NOT_APPLICABLE")
+      .map((r) => ({
+        attribute: r.label,
+        csvValue: r.masterValue,
+        stickerValue: r.stickerValue,
+        alignment: mapStatus(r.status, r.canonicalKey),
+      }));
+  }, [currentMatch, activeSticker, selectedCandidateId]);
 
   // Local selections intentionally reset when the compared product changes.
   useEffect(() => {
@@ -455,14 +518,20 @@ function ReviewMatchesContent() {
             </div>
 
             {activeSticker && (
-              <button
-                type="button"
-                onClick={() => setInspectSticker(activeSticker)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#DCDCD7] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#171717] hover:bg-[#F5F5F2]"
-              >
-                <Eye className="h-3 w-3" />
-                View Original Sticker
-              </button>
+              <div className="flex items-center gap-1.5">
+                <StickerPreviewModal
+                  sticker={activeSticker}
+                  productCode={currentMatch.product.productCode}
+                />
+                <button
+                  type="button"
+                  onClick={() => setInspectSticker(activeSticker)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#DCDCD7] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#171717] hover:bg-[#F5F5F2]"
+                >
+                  <Eye className="h-3 w-3" />
+                  View Original Sticker
+                </button>
+              </div>
             )}
           </div>
 
@@ -578,7 +647,7 @@ function ReviewMatchesContent() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EAEAE7]">
-                {currentMatch.attributeComparisons.map((row) => (
+                {displayedComparisons.map((row) => (
                   <tr key={row.attribute}>
                     <td className="px-3.5 py-2.5 font-medium text-[#666666]">
                       {row.attribute}

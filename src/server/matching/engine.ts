@@ -106,9 +106,22 @@ const significantTokens = (value?: string | null): string[] =>
     .split(" ")
     .filter((t) => t.length > 2 && !["the", "and", "for", "with", "frido", "ultimate"].includes(t));
 
-/** Family key derived from an identifier, e.g. FRD-INS-DG-M => frd-ins-dg */
+/**
+ * Strip trailing numeric date-code suffix (MMYY or MYY, e.g. -0626, -626, -1225)
+ * from a sticker or scan identifier to obtain the canonical base identifier
+ * (e.g. FR-UCCP-0626 -> FR-UCCP), without stripping model/variant numbers such as
+ * PILLOW-4-COOLING or FRD-SIT-CX-BLK-26 or product capacities like -500.
+ */
+export function extractStickerBaseIdentifier(identifier?: string | null): string {
+  const normalized = normalizeCode(identifier).replace(/[\s_]+/g, "-").replace(/-+/g, "-");
+  if (!normalized) return "";
+  return normalized.replace(/-(?:0?[1-9]|1[0-2])2[4-9]$/, "");
+}
+
+/** Family key derived from an identifier, e.g. FRD-INS-DG-M => FRD-INS-DG, FR-UCCP-0626 => FR-UCCP */
 export function deriveFamilyKey(identifier?: string | null): string {
-  const segments = normalizeCode(identifier).split("-").filter(Boolean);
+  const base = extractStickerBaseIdentifier(identifier);
+  const segments = base.split("-").filter(Boolean);
   return segments.slice(0, 3).join("-");
 }
 

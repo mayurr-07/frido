@@ -49,6 +49,7 @@ export interface Product {
   componentProductCode?: string;
   catalogCategory?: string;
   skuFamily?: string;
+  rawData?: Record<string, string>;
 }
 
 export interface StickerReference {

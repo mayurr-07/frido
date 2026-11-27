@@ -39,6 +39,96 @@ const num = (value: string | null | undefined): number | undefined => {
 
 const iso = (date: Date | null | undefined): string => (date ? date.toISOString() : new Date().toISOString());
 
+const DIMENSION_AND_WEIGHT_RAW_KEYS = new Set([
+  "length",
+  "lengthmm",
+  "lengthcm",
+  "width",
+  "widthmm",
+  "widthcm",
+  "height",
+  "heightmm",
+  "heightcm",
+  "dimensions",
+  "dimension",
+  "productdimensions",
+  "weight",
+  "weightg",
+  "weightgms",
+  "weightkg",
+  "netweight",
+]);
+
+const normalizeRawHeaderKey = (key: string): string =>
+  key.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/**
+ * Project full imported rawData down to only non-empty dimension and weight
+ * attributes needed by Review Matches, preserving original header names and values
+ * without modifying the underlying database record.
+ */
+export function projectDimensionAndWeightRawData(
+  rawData: Record<string, string> | null | undefined
+): Record<string, string> | undefined {
+  if (!rawData) return undefined;
+  const projected: Record<string, string> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(rawData)) {
+    if (value === undefined || value === null) continue;
+    const trimmed = String(value).trim();
+    if (!trimmed) continue;
+    if (DIMENSION_AND_WEIGHT_RAW_KEYS.has(normalizeRawHeaderKey(key))) {
+      projected[key] = trimmed;
+      count++;
+    }
+  }
+  return count > 0 ? projected : undefined;
+}
+
+export function extractLegacyRawWeight(
+  rawData: Record<string, string> | null | undefined
+): string | undefined {
+  if (!rawData) return undefined;
+  for (const [key, value] of Object.entries(rawData)) {
+    if (value === undefined || value === null) continue;
+    const trimmed = String(value).trim();
+    if (!trimmed) continue;
+    const norm = normalizeRawHeaderKey(key);
+    if (norm === "weightgms" || norm === "weightg" || norm === "weight" || norm === "weightkg" || norm === "netweight") {
+      return trimmed;
+    }
+  }
+  return undefined;
+}
+
+export function extractLegacyRawDimensions(
+  rawData: Record<string, string> | null | undefined
+): string | undefined {
+  if (!rawData) return undefined;
+  const pick = (...keys: string[]) => {
+    const wanted = new Set(keys.map(normalizeRawHeaderKey));
+    for (const [k, val] of Object.entries(rawData)) {
+      if (val !== undefined && val !== null && String(val).trim() !== "" && wanted.has(normalizeRawHeaderKey(k))) {
+        return String(val).trim();
+      }
+    }
+    return null;
+  };
+  const lMm = pick("Length (mm)", "length_mm", "lengthMm");
+  const wMm = pick("Width (mm)", "width_mm", "widthMm");
+  const hMm = pick("Height (mm)", "height_mm", "heightMm");
+  const mmParts = [lMm, wMm, hMm].filter(Boolean);
+  if (mmParts.length >= 2) return `${mmParts.join(" × ")} mm`;
+
+  const lCm = pick("Length (cm)", "Length", "length_cm", "lengthCm");
+  const wCm = pick("Width (cm)", "Width", "width_cm", "widthCm");
+  const hCm = pick("Height (cm)", "Height", "height_cm", "heightCm");
+  const cmParts = [lCm, wCm, hCm].filter(Boolean);
+  if (cmParts.length >= 2) return `${cmParts.join(" × ")} cm`;
+
+  return pick("Dimensions", "Dimension", "Product Dimensions", "dimensions") ?? undefined;
+}
+
 function batchStatus(row: {
   processingStatus: "queued" | "processing" | "completed" | "failed";
   needsReviewCount: number;
@@ -333,11 +423,15 @@ export async function hydrateMatchRows(rows: ProductSelectRow[]): Promise<MatchR
         color: p.color ?? undefined,
         size: p.size ?? undefined,
         dimensions:
-          [p.lengthCm, p.widthCm, p.heightCm].filter(Boolean).join(" × ") || undefined,
+          [p.lengthCm, p.widthCm, p.heightCm].filter(Boolean).join(" × ") ||
+          extractLegacyRawDimensions(p.rawData) ||
+          undefined,
         lengthCm: p.lengthCm ?? undefined,
         widthCm: p.widthCm ?? undefined,
         heightCm: p.heightCm ?? undefined,
-        weightG: p.weightG ?? undefined,
+        weightG:
+          p.weightG ??
+          extractLegacyRawWeight(p.rawData),
         basePrice: num(p.basePrice),
         costPrice: num(p.costPrice),
         mrp: num(p.mrp) ?? 0,
@@ -345,6 +439,7 @@ export async function hydrateMatchRows(rows: ProductSelectRow[]): Promise<MatchR
         type: p.type ?? undefined,
         componentProductCode: p.componentProductCode ?? undefined,
         catalogCategory: p.catalogCategory ?? undefined,
+        rawData: projectDimensionAndWeightRawData(p.rawData),
       },
       matchedSticker: sticker,
       candidateStickers: candidateStickers.length > 0 ? candidateStickers : (sticker ? [sticker] : []),
