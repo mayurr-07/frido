@@ -28,6 +28,7 @@ import {
   formatDashboardCount,
   formatSharePercent,
   sortBatchesByUploadDate,
+  validateDashboardTotalsConsistency,
 } from "@/lib/dashboardMetrics";
 import { formatRelativeTime, formatShortDate } from "@/lib/utils";
 
@@ -44,6 +45,12 @@ export default function OverviewPage() {
   } = useFridoStore();
 
   const metrics = computeDashboardMetrics(batches, dashboardTotals);
+  if (process.env.NODE_ENV !== "production" && batches.length > 0) {
+    const check = validateDashboardTotalsConsistency(metrics, batches);
+    if (!check.valid) {
+      console.warn("[dashboard] totals consistency mismatch:", check.issues);
+    }
+  }
   const sortedBatches = sortBatchesByUploadDate(batches, "desc");
   const latestBatch = sortedBatches[0];
   const totalClassified = metrics.classifiedTotal;
@@ -162,6 +169,8 @@ export default function OverviewPage() {
           completedBatches: metrics.completedBatches,
           failedBatches: metrics.failedBatches,
           processingBatches: metrics.processingBatches,
+          totalUploadedRows: metrics.totalUploadedRows,
+          invalidRows: metrics.invalidRows,
         }}
       />
 
@@ -357,18 +366,18 @@ export default function OverviewPage() {
                   act.type === "csv_uploaded"
                     ? FileSpreadsheet
                     : act.type === "report_generated"
-                    ? FileBarChart2
-                    : act.type === "match_rejected"
-                    ? AlertTriangle
-                    : CheckCircle2;
+                      ? FileBarChart2
+                      : act.type === "match_rejected"
+                        ? AlertTriangle
+                        : CheckCircle2;
                 const colorCls =
                   act.type === "match_rejected"
                     ? "bg-[#FFF6DF] text-[#B67C0A]"
                     : act.type === "report_generated"
-                    ? "bg-[#EDF4FE] text-[#3976CB]"
-                    : act.type === "match_approved"
-                    ? "bg-[#EAF5EE] text-[#16834A]"
-                    : "bg-[#F5F5F2] text-[#171717]";
+                      ? "bg-[#EDF4FE] text-[#3976CB]"
+                      : act.type === "match_approved"
+                        ? "bg-[#EAF5EE] text-[#16834A]"
+                        : "bg-[#F5F5F2] text-[#171717]";
 
                 return (
                   <div key={act.id} className="flex items-start gap-3 py-3 first:pt-0 last:pb-0">
