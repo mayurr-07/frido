@@ -29,11 +29,19 @@ export default function OverviewPage() {
   const router = useRouter();
   const { batches, matches, activities, stickers, setActiveBatchId, engineVersion } = useFridoStore();
 
-  const totalProducts = matches.length;
-  const confirmedCount = matches.filter((m) => m.status === "confirmed").length;
-  const needsReviewCount = matches.filter((m) => m.status === "needs_review").length;
-  const conflictCount = matches.filter((m) => m.status === "conflict").length;
-  const unmatchedCount = matches.filter((m) => m.status === "unmatched").length;
+  // Bootstrap intentionally loads a bounded match sample for the latest batch.
+  // Dashboard KPIs must use persisted batch aggregates, not that sample.
+  const dashboardTotals = batches.reduce(
+    (totals, batch) => ({
+      totalProducts: totals.totalProducts + (batch.totalProducts ?? 0),
+      confirmed: totals.confirmed + (batch.confirmedCount ?? 0),
+      needsReview: totals.needsReview + (batch.needsReviewCount ?? 0),
+      conflicts: totals.conflicts + (batch.conflictCount ?? 0),
+      unmatched: totals.unmatched + (batch.unmatchedCount ?? 0),
+    }),
+    { totalProducts: 0, confirmed: 0, needsReview: 0, conflicts: 0, unmatched: 0 }
+  );
+  const { totalProducts, confirmed: confirmedCount, needsReview: needsReviewCount, conflicts: conflictCount, unmatched: unmatchedCount } = dashboardTotals;
 
   const openBatchResults = (batchId: string) => {
     setActiveBatchId(batchId);
