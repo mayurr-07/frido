@@ -20,6 +20,7 @@ import { ENGINE_VERSION, matchBatch, type EngineMapping, type EngineProduct, typ
 import { extractStickerFromDocx } from "@/server/docx/extract";
 import { syncMasterProductsFromCsv } from "@/server/masterProductSync";
 import type { ParsedCsv } from "@/lib/csv";
+import type { DashboardTotals } from "@/lib/dashboardMetrics";
 import type {
   ActivityEvent,
   ItemMasterBatch,
@@ -564,6 +565,52 @@ export async function getBootstrap(user: SessionUser) {
   const latestBatch = batchRows[0];
   const matches = await fetchMatches(latestBatch ? [latestBatch.batch.batchCode] : undefined, 300);
 
+  const [batchStatsRow] = await db
+    .select({
+      totalBatches: sql<number>`count(*)::int`,
+      completedBatches: sql<number>`count(*) filter (where ${csvBatches.processingStatus} = 'completed')::int`,
+      processingBatches: sql<number>`count(*) filter (where ${csvBatches.processingStatus} = 'processing')::int`,
+      failedBatches: sql<number>`count(*) filter (where ${csvBatches.processingStatus} = 'failed')::int`,
+      totalUploadedRows: sql<number>`coalesce(sum(case when ${csvBatches.processingStatus} = 'completed' then ${csvBatches.totalRows} else 0 end), 0)::int`,
+      validRows: sql<number>`coalesce(sum(case when ${csvBatches.processingStatus} = 'completed' then ${csvBatches.validRows} else 0 end), 0)::int`,
+      invalidRows: sql<number>`coalesce(sum(case when ${csvBatches.processingStatus} = 'completed' then ${csvBatches.invalidRows} else 0 end), 0)::int`,
+      confirmed: sql<number>`coalesce(sum(case when ${csvBatches.processingStatus} = 'completed' then ${csvBatches.confirmedCount} else 0 end), 0)::int`,
+      needsReview: sql<number>`coalesce(sum(case when ${csvBatches.processingStatus} = 'completed' then ${csvBatches.needsReviewCount} else 0 end), 0)::int`,
+      conflicts: sql<number>`coalesce(sum(case when ${csvBatches.processingStatus} = 'completed' then ${csvBatches.conflictCount} else 0 end), 0)::int`,
+      unmatched: sql<number>`coalesce(sum(case when ${csvBatches.processingStatus} = 'completed' then ${csvBatches.unmatchedCount} else 0 end), 0)::int`,
+    })
+    .from(csvBatches);
+
+  const confirmedTotal = Number(batchStatsRow?.confirmed ?? 0);
+  const needsReviewTotal = Number(batchStatsRow?.needsReview ?? 0);
+  const conflictsTotal = Number(batchStatsRow?.conflicts ?? 0);
+  const unmatchedTotal = Number(batchStatsRow?.unmatched ?? 0);
+  const dashboardTotals: DashboardTotals = {
+    totalBatches: Number(batchStatsRow?.totalBatches ?? 0),
+    completedBatches: Number(batchStatsRow?.completedBatches ?? 0),
+    processingBatches: Number(batchStatsRow?.processingBatches ?? 0),
+    failedBatches: Number(batchStatsRow?.failedBatches ?? 0),
+    totalUploadedRows: Number(batchStatsRow?.totalUploadedRows ?? 0),
+    validRows: Number(batchStatsRow?.validRows ?? 0),
+    invalidRows: Number(batchStatsRow?.invalidRows ?? 0),
+    classifiedTotal: confirmedTotal + needsReviewTotal + conflictsTotal + unmatchedTotal,
+    confirmed: confirmedTotal,
+    needsReview: needsReviewTotal,
+    conflicts: conflictsTotal,
+    unmatched: unmatchedTotal,
+  };
+
+  const pendingRows = await getProductSelectQuery()
+    .where(
+      and(
+        eq(csvBatches.processingStatus, "completed"),
+        inArray(matchResults.status, ["needs_review", "conflict"])
+      )
+    )
+    .orderBy(desc(csvBatches.uploadedAt), asc(importedProducts.rowNumber))
+    .limit(4);
+  const pendingReviewMatches = await hydrateMatchRows(pendingRows);
+
   return {
     user: toSessionProfile(user),
     stickers: stickerRows.map((row) =>
@@ -575,6 +622,8 @@ export async function getBootstrap(user: SessionUser) {
     ),
     batches: batchRows.map((row) => toBatch(row.batch, row.uploaderName ?? "Unknown")),
     matches,
+    pendingReviewMatches,
+    dashboardTotals,
     reports: reportRows.map((row) => toReport(row.report, row.batchCode, row.batch)),
     activities: activityRows.map(
       (row): ActivityEvent => ({

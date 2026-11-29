@@ -8,6 +8,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
+import type { DashboardTotals } from "@/lib/dashboardMetrics";
 import type {
   ActivityEvent,
   ItemMasterBatch,
@@ -31,6 +32,8 @@ interface BootstrapPayload {
   stickers: StickerReference[];
   batches: ItemMasterBatch[];
   matches: MatchResult[];
+  pendingReviewMatches?: MatchResult[];
+  dashboardTotals?: DashboardTotals;
   reports: Report[];
   activities: ActivityEvent[];
   engineVersion: string;
@@ -55,6 +58,8 @@ interface FridoStoreContextValue {
   stickers: StickerReference[];
   batches: ItemMasterBatch[];
   matches: MatchResult[];
+  pendingReviewMatches: MatchResult[];
+  dashboardTotals: DashboardTotals | null;
   activeBatchId: string;
   activeBatch: ItemMasterBatch | undefined;
   reports: Report[];
@@ -242,6 +247,8 @@ export function FridoStoreProvider({ children }: { children: React.ReactNode }) 
 
   const batches = useMemo(() => data?.batches ?? [], [data]);
   const matches = useMemo(() => data?.matches ?? [], [data]);
+  const pendingReviewMatches = useMemo(() => data?.pendingReviewMatches ?? [], [data]);
+  const dashboardTotals = useMemo(() => data?.dashboardTotals ?? null, [data]);
   const stickers = useMemo(() => data?.stickers ?? [], [data]);
   const reports = useMemo(() => data?.reports ?? [], [data]);
   const activities = useMemo(() => data?.activities ?? [], [data]);
@@ -454,6 +461,8 @@ export function FridoStoreProvider({ children }: { children: React.ReactNode }) 
     stickers,
     batches,
     matches,
+    pendingReviewMatches,
+    dashboardTotals,
     activeBatchId,
     activeBatch,
     reports,

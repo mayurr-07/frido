@@ -23,25 +23,31 @@ import { BatchStatusBadge, StatusBadge } from "@/components/shared/StatusBadge";
 import { OverviewCharts } from "@/components/dashboard/OverviewCharts";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { useFridoStore } from "@/context/FridoStoreContext";
+import {
+  computeDashboardMetrics,
+  formatDashboardCount,
+  formatSharePercent,
+  sortBatchesByUploadDate,
+} from "@/lib/dashboardMetrics";
 import { formatRelativeTime, formatShortDate } from "@/lib/utils";
 
 export default function OverviewPage() {
   const router = useRouter();
-  const { batches, matches, activities, stickers, setActiveBatchId, engineVersion } = useFridoStore();
+  const {
+    batches,
+    pendingReviewMatches,
+    dashboardTotals,
+    activities,
+    stickers,
+    setActiveBatchId,
+    engineVersion,
+  } = useFridoStore();
 
-  // Bootstrap intentionally loads a bounded match sample for the latest batch.
-  // Dashboard KPIs must use persisted batch aggregates, not that sample.
-  const dashboardTotals = batches.reduce(
-    (totals, batch) => ({
-      totalProducts: totals.totalProducts + (batch.totalProducts ?? 0),
-      confirmed: totals.confirmed + (batch.confirmedCount ?? 0),
-      needsReview: totals.needsReview + (batch.needsReviewCount ?? 0),
-      conflicts: totals.conflicts + (batch.conflictCount ?? 0),
-      unmatched: totals.unmatched + (batch.unmatchedCount ?? 0),
-    }),
-    { totalProducts: 0, confirmed: 0, needsReview: 0, conflicts: 0, unmatched: 0 }
-  );
-  const { totalProducts, confirmed: confirmedCount, needsReview: needsReviewCount, conflicts: conflictCount, unmatched: unmatchedCount } = dashboardTotals;
+  const metrics = computeDashboardMetrics(batches, dashboardTotals);
+  const sortedBatches = sortBatchesByUploadDate(batches, "desc");
+  const latestBatch = sortedBatches[0];
+  const totalClassified = metrics.classifiedTotal;
+  const totalAwaitingDecision = metrics.needsReview + metrics.conflicts;
 
   const openBatchResults = (batchId: string) => {
     setActiveBatchId(batchId);
@@ -75,45 +81,54 @@ export default function OverviewPage() {
         }
       />
 
-      {/* 4 Statistic Cards */}
+      {/* 5 Statistic Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
         <StatCard
-          title="Total Products Processed"
-          value={totalProducts}
-          supportingText={`Across ${batches.length} persisted CSV batch${batches.length === 1 ? "" : "es"}`}
+          title="Total Classified Products"
+          value={totalClassified}
+          supportingText={
+            metrics.completedBatches > 0
+              ? `${formatDashboardCount(metrics.completedBatches)} completed batch${metrics.completedBatches === 1 ? "" : "es"} · ${formatDashboardCount(metrics.totalUploadedRows)} uploaded${metrics.invalidRows > 0 ? ` (${formatDashboardCount(metrics.invalidRows)} excluded)` : ""}`
+              : "No completed CSV batches yet"
+          }
           icon={PackageCheck}
-          trendLabel={batches[0]?.id ?? "No batches"}
+          trendLabel={latestBatch ? latestBatch.id : "No batches"}
           accent="neutral"
+          onClick={() => router.push("/batch-history")}
         />
         <StatCard
           title="Confirmed Matches"
-          value={confirmedCount}
-          supportingText="Verified against Word prize stickers"
+          value={metrics.confirmed}
+          supportingText="Verified against Word price stickers"
           icon={CheckCircle2}
-          trendLabel={`${Math.round((confirmedCount / Math.max(1, totalProducts)) * 100)}% of total`}
+          trendLabel={`${formatSharePercent(metrics.confirmed, totalClassified)} of total`}
           accent="success"
+          onClick={() => router.push("/matching-results?status=confirmed")}
         />
         <StatCard
           title="Needs Review"
-          value={needsReviewCount}
+          value={metrics.needsReview}
           supportingText="Awaiting manual side-by-side sign-off"
           icon={Clock}
+          trendLabel={`${formatSharePercent(metrics.needsReview, totalClassified)} of total`}
           accent="warning"
           onClick={() => router.push("/review-matches")}
         />
         <StatCard
           title="Conflicts"
-          value={conflictCount}
+          value={metrics.conflicts}
           supportingText="MRP, Net Qty, or multiple reference alerts"
           icon={AlertTriangle}
+          trendLabel={`${formatSharePercent(metrics.conflicts, totalClassified)} of total`}
           accent="danger"
           onClick={() => router.push("/matching-results?status=conflict")}
         />
         <StatCard
           title="Unmatched"
-          value={unmatchedCount}
+          value={metrics.unmatched}
           supportingText="New SKUs without a sticker reference"
           icon={HelpCircle}
+          trendLabel={`${formatSharePercent(metrics.unmatched, totalClassified)} of total`}
           accent="neutral"
           onClick={() => router.push("/matching-results?status=unmatched")}
         />
@@ -138,12 +153,15 @@ export default function OverviewPage() {
 
       {/* Charts */}
       <OverviewCharts
-        batches={batches}
+        batches={sortedBatches}
         totals={{
-          confirmed: confirmedCount,
-          needsReview: needsReviewCount,
-          conflicts: conflictCount,
-          unmatched: unmatchedCount,
+          confirmed: metrics.confirmed,
+          needsReview: metrics.needsReview,
+          conflicts: metrics.conflicts,
+          unmatched: metrics.unmatched,
+          completedBatches: metrics.completedBatches,
+          failedBatches: metrics.failedBatches,
+          processingBatches: metrics.processingBatches,
         }}
       />
 
@@ -182,7 +200,7 @@ export default function OverviewPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EAEAE7]">
-                {batches.slice(0, 5).map((batch) => (
+                {sortedBatches.slice(0, 5).map((batch) => (
                   <tr key={batch.id} className="transition-colors hover:bg-[#FAFAF8]">
                     <td className="px-4 py-3 font-mono text-xs font-semibold text-[#171717] whitespace-nowrap">
                       {batch.id}
@@ -194,13 +212,13 @@ export default function OverviewPage() {
                       {formatShortDate(batch.uploadDate)}
                     </td>
                     <td className="px-4 py-3 text-right font-medium text-[#171717] tabular-nums">
-                      {batch.totalProducts}
+                      {formatDashboardCount(batch.totalProducts)}
                     </td>
                     <td className="px-4 py-3 text-right font-medium text-[#16834A] tabular-nums">
-                      {batch.confirmedCount}
+                      {formatDashboardCount(batch.confirmedCount)}
                     </td>
                     <td className="px-4 py-3 text-right font-medium text-[#B67C0A] tabular-nums">
-                      {batch.needsReviewCount + batch.conflictCount}
+                      {formatDashboardCount(batch.needsReviewCount + batch.conflictCount)}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
                       <BatchStatusBadge status={batch.status} />
@@ -216,6 +234,13 @@ export default function OverviewPage() {
                     </td>
                   </tr>
                 ))}
+                {sortedBatches.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="px-4 py-6 text-center text-xs text-[#666666]">
+                      No CSV batches uploaded yet.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -280,7 +305,9 @@ export default function OverviewPage() {
               <div>
                 <h2 className="text-[15px] font-semibold text-[#171717]">Pending review queue</h2>
                 <p className="mt-0.5 text-xs text-[#666666]">
-                  Products awaiting a human decision
+                  {totalAwaitingDecision > 0
+                    ? `${formatDashboardCount(totalAwaitingDecision)} products awaiting decision`
+                    : "Products awaiting a human decision"}
                 </p>
               </div>
               <Link
@@ -293,28 +320,24 @@ export default function OverviewPage() {
             </div>
 
             <div className="mt-3 divide-y divide-[#EAEAE7]">
-              {matches
-                .filter((match) => match.status === "needs_review" || match.status === "conflict")
-                .slice(0, 4)
-                .map((match) => (
-                  <Link
-                    key={match.id}
-                    href={`/review-matches?match=${encodeURIComponent(match.id)}`}
-                    className="flex items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
-                  >
-                    <span className="min-w-0">
-                      <span className="block truncate font-mono text-[11px] font-medium text-[#171717]">
-                        {match.product.productCode}
-                      </span>
-                      <span className="mt-0.5 block truncate text-[11px] text-[#666666]">
-                        {match.reviewReason ?? match.matchingRuleApplied}
-                      </span>
+              {pendingReviewMatches.slice(0, 4).map((match) => (
+                <Link
+                  key={match.id}
+                  href={`/review-matches?match=${encodeURIComponent(match.id)}`}
+                  className="flex items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0 transition-colors hover:bg-[#FAFAF8]"
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate font-mono text-[11px] font-medium text-[#171717]">
+                      {match.product.productCode}
                     </span>
-                    <StatusBadge status={match.status} />
-                  </Link>
-                ))}
-              {matches.filter((match) => match.status === "needs_review" || match.status === "conflict")
-                .length === 0 && (
+                    <span className="mt-0.5 block truncate text-[11px] text-[#666666]">
+                      {match.reviewReason ?? match.matchingRuleApplied}
+                    </span>
+                  </span>
+                  <StatusBadge status={match.status} />
+                </Link>
+              ))}
+              {pendingReviewMatches.length === 0 && (
                 <p className="py-2 text-xs text-[#666666]">
                   No products are awaiting review. Every classification is resolved.
                 </p>
