@@ -10,6 +10,7 @@ import {
   FileText,
   History,
   Package,
+  Pencil,
   X,
   XCircle,
 } from "lucide-react";
@@ -17,6 +18,7 @@ import type { MatchResult } from "@/types/frido";
 import { MatchTypeBadge, StatusBadge } from "@/components/shared/StatusBadge";
 import { MatchEvidenceList } from "./MatchEvidenceList";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
+import { ComplianceEditModal } from "@/components/shared/ComplianceEditModal";
 import { useFridoStore } from "@/context/FridoStoreContext";
 import { formatCurrency, formatDateTime } from "@/lib/utils";
 
@@ -26,9 +28,11 @@ interface MatchDetailDrawerProps {
 }
 
 export function MatchDetailDrawer({ match, onClose }: MatchDetailDrawerProps) {
-  const { approveMatch, rejectMatch } = useFridoStore();
+  const { approveMatch, rejectMatch, user } = useFridoStore();
+  const isAdmin = user?.role === "super_admin";
   const [confirmMode, setConfirmMode] = useState<"approve" | "reject" | null>(null);
   const [note, setNote] = useState("");
+  const [editTarget, setEditTarget] = useState<"master_product" | "sticker_reference" | null>(null);
 
   // Reset per-match local form state when the inspected record changes.
   useEffect(() => {
@@ -52,7 +56,8 @@ export function MatchDetailDrawer({ match, onClose }: MatchDetailDrawerProps) {
     <>
       <AnimatePresence>
         <div
-          className="fixed inset-0 z-40 flex justify-end"
+          key={`match-drawer-${match.id}`}
+          className="fixed inset-0 z-40 flex justify-end print:hidden"
           role="dialog"
           aria-modal="true"
           aria-labelledby="drawer-match-title"
@@ -121,9 +126,21 @@ export function MatchDetailDrawer({ match, onClose }: MatchDetailDrawerProps) {
               {/* Side-by-side summary cards */}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="rounded-xl border border-[#EAEAE7] bg-[#FAFAF8] p-4">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-[#171717]">
-                    <Package className="h-3.5 w-3.5 text-[#666666]" />
-                    CSV Item Master Product
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#171717]">
+                    <span className="flex items-center gap-2">
+                      <Package className="h-3.5 w-3.5 text-[#666666]" />
+                      CSV Item Master Product
+                    </span>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setEditTarget("master_product")}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#DCDCD7] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#171717] hover:bg-[#F5F5F2]"
+                      >
+                        <Pencil className="h-2.5 w-2.5" />
+                        Edit
+                      </button>
+                    )}
                   </div>
                   <dl className="mt-3 space-y-2 text-xs">
                     <div className="flex justify-between gap-2">
@@ -165,6 +182,24 @@ export function MatchDetailDrawer({ match, onClose }: MatchDetailDrawerProps) {
                       </div>
                     )}
                     <div className="flex justify-between gap-2 border-t border-[#EAEAE7] pt-2">
+                      <dt className="text-[#666666]">CML Number</dt>
+                      <dd className="font-mono font-medium text-[#171717]">{match.product.cmlNumber ?? "Not set"}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-[#666666]">IS Standard</dt>
+                      <dd className="font-mono font-medium text-[#171717]">{match.product.isStandard ?? "Not set"}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-[#666666]">Type / Year</dt>
+                      <dd className="font-medium text-[#171717]">
+                        {[match.product.complianceType, match.product.complianceYear].filter(Boolean).join(" · ") || "Not set"}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-[#666666]">Category</dt>
+                      <dd className="text-right font-medium text-[#171717]">{match.product.complianceCategory ?? "Not set"}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-t border-[#EAEAE7] pt-2">
                       <dt className="text-[#666666]">MRP</dt>
                       <dd className="font-semibold text-[#171717] tabular-nums">
                         {formatCurrency(match.product.mrp)}
@@ -174,9 +209,21 @@ export function MatchDetailDrawer({ match, onClose }: MatchDetailDrawerProps) {
                 </div>
 
                 <div className="rounded-xl border border-[#EAEAE7] bg-white p-4">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-[#171717]">
-                    <FileText className="h-3.5 w-3.5 text-[#666666]" />
-                    Sticker Reference
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#171717]">
+                    <span className="flex items-center gap-2">
+                      <FileText className="h-3.5 w-3.5 text-[#666666]" />
+                      Sticker Reference
+                    </span>
+                    {isAdmin && match.matchedSticker && (
+                      <button
+                        type="button"
+                        onClick={() => setEditTarget("sticker_reference")}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#DCDCD7] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#171717] hover:bg-[#F5F5F2]"
+                      >
+                        <Pencil className="h-2.5 w-2.5" />
+                        Edit
+                      </button>
+                    )}
                   </div>
                   {match.matchedSticker ? (
                     <dl className="mt-3 space-y-2 text-xs">
@@ -208,6 +255,24 @@ export function MatchDetailDrawer({ match, onClose }: MatchDetailDrawerProps) {
                           </dd>
                         </div>
                       )}
+                      <div className="flex justify-between gap-2 border-t border-[#EAEAE7] pt-2">
+                        <dt className="text-[#666666]">CML Number</dt>
+                        <dd className="font-mono font-medium text-[#171717]">{match.matchedSticker.cmlNumber ?? "Not set"}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[#666666]">IS Standard</dt>
+                        <dd className="font-mono font-medium text-[#171717]">{match.matchedSticker.isStandard ?? "Not set"}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[#666666]">Type / Year</dt>
+                        <dd className="font-medium text-[#171717]">
+                          {[match.matchedSticker.complianceType, match.matchedSticker.complianceYear].filter(Boolean).join(" · ") || "Not set"}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[#666666]">Category</dt>
+                        <dd className="text-right font-medium text-[#171717]">{match.matchedSticker.complianceCategory ?? "Not set"}</dd>
+                      </div>
                       <div className="flex justify-between gap-2 border-t border-[#EAEAE7] pt-2">
                         <dt className="text-[#666666]">Sticker MRP</dt>
                         <dd className="font-semibold text-[#171717] tabular-nums">
@@ -352,6 +417,47 @@ export function MatchDetailDrawer({ match, onClose }: MatchDetailDrawerProps) {
           />
         </label>
       </ConfirmDialog>
+
+      <ComplianceEditModal
+        open={editTarget === "master_product"}
+        onClose={() => setEditTarget(null)}
+        entityType="master_product"
+        entityId={match.product.productCode}
+        entityTitle={match.product.name}
+        identifierLabel={match.product.productCode}
+        initialValues={{
+          cmlNumber: match.product.cmlNumber ?? null,
+          isStandard: match.product.isStandard ?? null,
+          complianceType: match.product.complianceType ?? null,
+          complianceYear: match.product.complianceYear ?? null,
+          complianceCategory: match.product.complianceCategory ?? null,
+        }}
+      />
+
+      {match.matchedSticker && (
+        <ComplianceEditModal
+          open={editTarget === "sticker_reference"}
+          onClose={() => setEditTarget(null)}
+          entityType="sticker_reference"
+          entityId={match.matchedSticker.id}
+          entityTitle={match.matchedSticker.productName}
+          identifierLabel={match.matchedSticker.stickerIdentifier}
+          initialValues={{
+            stickerIdentifier: match.matchedSticker.stickerIdentifier,
+            productName: match.matchedSticker.productName,
+            commonName: match.matchedSticker.commonName ?? null,
+            netQuantity: match.matchedSticker.netQuantity ?? null,
+            dimensions: match.matchedSticker.dimensions ?? null,
+            mrp: match.matchedSticker.mrp ?? null,
+            customerCareDetails: match.matchedSticker.customerCareDetails ?? null,
+            cmlNumber: match.matchedSticker.cmlNumber ?? null,
+            isStandard: match.matchedSticker.isStandard ?? null,
+            complianceType: match.matchedSticker.complianceType ?? null,
+            complianceYear: match.matchedSticker.complianceYear ?? null,
+            complianceCategory: match.matchedSticker.complianceCategory ?? null,
+          }}
+        />
+      )}
     </>
   );
 }

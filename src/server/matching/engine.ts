@@ -12,6 +12,8 @@
  * and reused by background workers.
  */
 
+import { normalizeComplianceValue } from "@/lib/compliance";
+
 export const ENGINE_VERSION = "2.0.0";
 
 export type EngineStatus = "confirmed" | "needs_review" | "conflict" | "unmatched";
@@ -34,6 +36,11 @@ export type EngineProduct = {
   mrp?: number | null;
   type?: string | null;
   catalogCategory?: string | null;
+  cmlNumber?: string | null;
+  isStandard?: string | null;
+  complianceType?: string | null;
+  complianceYear?: string | null;
+  complianceCategory?: string | null;
 };
 
 export type EngineSticker = {
@@ -46,6 +53,11 @@ export type EngineSticker = {
   mrp?: number | null;
   dimensions?: string | null;
   netQuantity?: string | null;
+  cmlNumber?: string | null;
+  isStandard?: string | null;
+  complianceType?: string | null;
+  complianceYear?: string | null;
+  complianceCategory?: string | null;
   extractionStatus: "extracted" | "needs_attention" | "conflicted";
   extractionNote?: string | null;
   familyKey?: string | null;
@@ -281,6 +293,36 @@ function attributeComparisons(
       alignment: "missing",
     },
   ];
+
+  const complianceSpecs: Array<{
+    key: "cmlNumber" | "isStandard" | "complianceType" | "complianceYear" | "complianceCategory";
+    label: string;
+    exactCase: boolean;
+  }> = [
+    { key: "cmlNumber", label: "CML Number", exactCase: false },
+    { key: "isStandard", label: "IS Standard", exactCase: false },
+    { key: "complianceType", label: "Type", exactCase: false },
+    { key: "complianceYear", label: "Year", exactCase: false },
+    { key: "complianceCategory", label: "Category", exactCase: false },
+  ];
+
+  for (const spec of complianceSpecs) {
+    const mVal = normalizeComplianceValue(product[spec.key]);
+    const sVal = normalizeComplianceValue(sticker[spec.key]);
+    if (!mVal && !sVal) continue;
+    rows.push({
+      attribute: spec.label,
+      csvValue: mVal ?? NOT_VERIFIABLE,
+      stickerValue: sVal ?? NOT_AVAILABLE,
+      alignment:
+        !mVal || !sVal
+          ? "missing"
+          : mVal.replace(/\s+/g, " ").toUpperCase() === sVal.replace(/\s+/g, " ").toUpperCase()
+          ? "match"
+          : "differs",
+    });
+  }
+
   return rows;
 }
 
@@ -346,6 +388,36 @@ function inspectSticker(
       detail: "One of the two sources has no MRP value, so price alignment is unverified.",
     });
     if (!blocked) blocked = "needs_review";
+  }
+
+  const complianceChecks: Array<[string, string | null | undefined, string | null | undefined]> = [
+    ["CML Number", product.cmlNumber, sticker.cmlNumber],
+    ["IS Standard", product.isStandard, sticker.isStandard],
+    ["Type", product.complianceType, sticker.complianceType],
+    ["Year", product.complianceYear, sticker.complianceYear],
+    ["Category", product.complianceCategory, sticker.complianceCategory],
+  ];
+  for (const [label, rawMaster, rawSticker] of complianceChecks) {
+    const sVal = normalizeComplianceValue(rawSticker);
+    if (!sVal) continue;
+    const mVal = normalizeComplianceValue(rawMaster);
+    if (!mVal) {
+      evidence.push({
+        code: "W-COMPLIANCE-MISSING",
+        type: "warning",
+        title: `${label} missing in Item Master`,
+        detail: `Sticker requires ${label} "${sVal}", but Item Master does not provide a valid value.`,
+      });
+      if (!blocked) blocked = "needs_review";
+    } else if (mVal.replace(/\s+/g, " ").toUpperCase() !== sVal.replace(/\s+/g, " ").toUpperCase()) {
+      evidence.push({
+        code: "W-COMPLIANCE-MISMATCH",
+        type: "warning",
+        title: `${label} differs`,
+        detail: `Item Master ${label} "${mVal}" differs from sticker "${sVal}".`,
+      });
+      if (!blocked) blocked = "needs_review";
+    }
   }
 
   return { blocked, warnings, evidence };

@@ -18,6 +18,7 @@ import {
   HelpCircle,
   Loader2,
   Minus,
+  Pencil,
   RefreshCcw,
   Search,
   Send,
@@ -26,6 +27,7 @@ import {
 } from "lucide-react";
 import { BarcodePreviewModal } from "./BarcodePreviewModal";
 import { StickerPreviewModal } from "@/components/stickers/StickerPreviewModal";
+import { ComplianceEditModal } from "@/components/shared/ComplianceEditModal";
 import { useFridoStore } from "@/context/FridoStoreContext";
 import type { StickerReference } from "@/types/frido";
 import type {
@@ -51,6 +53,12 @@ export interface ValidatedProduct {
   mrp?: number;
   type?: string;
   catalogCategory?: string;
+  cmlNumber?: string;
+  isStandard?: string;
+  complianceType?: string;
+  complianceYear?: string;
+  complianceCategory?: string;
+  manualEditedFields?: string[];
   isValid?: boolean;
   validationIssues?: string[];
 }
@@ -103,9 +111,11 @@ const OVERALL_BADGE: Record<string, { label: string; cls: string }> = {
 
 export function SkuBarcodeFlow() {
   const router = useRouter();
-  const { refresh, setActiveBatchId, pushToast } = useFridoStore();
+  const { refresh, setActiveBatchId, pushToast, user } = useFridoStore();
+  const isAdmin = user?.role === "super_admin";
 
   const [stage, setStage] = useState<FlowStage>("idle");
+  const [editComplianceOpen, setEditComplianceOpen] = useState(false);
   const [sku, setSku] = useState("");
   const [product, setProduct] = useState<ValidatedProduct | null>(null);
   const [quantity, setQuantity] = useState<number | "">(1);
@@ -408,6 +418,35 @@ export function SkuBarcodeFlow() {
                   <span className="font-mono">Scan ID: {product.scanIdentifier}</span>
                 )}
               </div>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#EAEAE7] pt-2.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#666666]">
+                  <span>
+                    CML: <strong className="font-mono text-[#171717]">{product.cmlNumber ?? "Not set"}</strong>
+                  </span>
+                  <span>
+                    IS: <strong className="font-mono text-[#171717]">{product.isStandard ?? "Not set"}</strong>
+                  </span>
+                  <span>
+                    Type: <strong className="text-[#171717]">{product.complianceType ?? "Not set"}</strong>
+                  </span>
+                  <span>
+                    Year: <strong className="text-[#171717]">{product.complianceYear ?? "Not set"}</strong>
+                  </span>
+                  <span>
+                    Category: <strong className="text-[#171717]">{product.complianceCategory ?? "Not set"}</strong>
+                  </span>
+                </div>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setEditComplianceOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#DCDCD7] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#171717] hover:bg-[#F5F5F2]"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    Edit Attributes
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Step 2: Quantity + Hidden Barcode Preview */}
@@ -655,6 +694,39 @@ export function SkuBarcodeFlow() {
           quantity={barcodeQty}
           barcodeValue={barcodeValue}
           onClose={() => setBarcodePreviewOpen(false)}
+        />
+      )}
+
+      {product && (
+        <ComplianceEditModal
+          open={editComplianceOpen}
+          onClose={() => setEditComplianceOpen(false)}
+          entityType="master_product"
+          entityId={product.productCode}
+          entityTitle={product.name}
+          identifierLabel={product.productCode}
+          initialValues={{
+            cmlNumber: product.cmlNumber ?? null,
+            isStandard: product.isStandard ?? null,
+            complianceType: product.complianceType ?? null,
+            complianceYear: product.complianceYear ?? null,
+            complianceCategory: product.complianceCategory ?? null,
+          }}
+          onSaved={(updated) => {
+            setProduct((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    cmlNumber: updated.cmlNumber ?? undefined,
+                    isStandard: updated.isStandard ?? undefined,
+                    complianceType: updated.complianceType ?? undefined,
+                    complianceYear: updated.complianceYear ?? undefined,
+                    complianceCategory: updated.complianceCategory ?? undefined,
+                  }
+                : prev
+            );
+            void fetchCandidates(product.productCode);
+          }}
         />
       )}
     </div>

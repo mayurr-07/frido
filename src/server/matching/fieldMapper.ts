@@ -9,6 +9,8 @@
  * Pure module (no DB / network imports) — safe for unit tests and Workers.
  */
 
+import { normalizeComplianceValue } from "@/lib/compliance";
+
 export type MasterProductInput = {
   productCode: string;
   name?: string | null;
@@ -30,6 +32,11 @@ export type MasterProductInput = {
   costPrice?: number | string | null;
   type?: string | null;
   catalogCategory?: string | null;
+  cmlNumber?: string | null;
+  isStandard?: string | null;
+  complianceType?: string | null;
+  complianceYear?: string | null;
+  complianceCategory?: string | null;
   rawData?: Record<string, string> | null;
 };
 
@@ -50,6 +57,11 @@ export type StickerInput = {
   colorVariant?: string | null;
   sizeVariant?: string | null;
   category?: string | null;
+  cmlNumber?: string | null;
+  isStandard?: string | null;
+  complianceType?: string | null;
+  complianceYear?: string | null;
+  complianceCategory?: string | null;
   familyKey?: string | null;
   extractionStatus?: string;
   missingFields?: string[];
@@ -179,6 +191,41 @@ export const CANONICAL_FIELDS: CanonicalFieldDef[] = [
     stickerAliases: ["customercare", "customer care", "customer care details"],
     comparable: false,
   },
+  {
+    canonicalKey: "cmlNumber",
+    label: "CML Number",
+    masterAliases: ["cmlnumber", "cml number", "cmlno", "cml no", "cm l number", "cml", "bis cml"],
+    stickerAliases: ["cmlnumber", "cml number", "cmlno", "cml no", "cm l number", "cml"],
+    comparable: true,
+  },
+  {
+    canonicalKey: "isStandard",
+    label: "IS Standard",
+    masterAliases: ["isstandard", "is standard", "is code", "is no", "indian standard", "bis standard"],
+    stickerAliases: ["isstandard", "is standard", "is code", "is no", "indian standard", "bis standard"],
+    comparable: true,
+  },
+  {
+    canonicalKey: "complianceType",
+    label: "Type",
+    masterAliases: ["compliancetype", "compliance type", "bis type", "is type", "certification type"],
+    stickerAliases: ["compliancetype", "compliance type", "bis type", "is type", "certification type"],
+    comparable: true,
+  },
+  {
+    canonicalKey: "complianceYear",
+    label: "Year",
+    masterAliases: ["complianceyear", "compliance year", "bis year", "is year", "year"],
+    stickerAliases: ["complianceyear", "compliance year", "bis year", "is year", "year"],
+    comparable: true,
+  },
+  {
+    canonicalKey: "complianceCategory",
+    label: "Category",
+    masterAliases: ["compliancecategory", "compliance category", "bis category", "is category"],
+    stickerAliases: ["compliancecategory", "compliance category", "bis category", "is category"],
+    comparable: true,
+  },
 ];
 
 const normKey = (key: string) => key.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -220,6 +267,11 @@ export function extractMasterFieldMap(product: MasterProductInput): Map<string, 
   put("MRP", product.mrp);
   put("Type", product.type);
   put("Catalog Category Full Name", product.catalogCategory);
+  put("cmlNumber", normalizeComplianceValue(product.cmlNumber));
+  put("isStandard", normalizeComplianceValue(product.isStandard));
+  put("complianceType", normalizeComplianceValue(product.complianceType));
+  put("complianceYear", normalizeComplianceValue(product.complianceYear));
+  put("complianceCategory", normalizeComplianceValue(product.complianceCategory));
 
   return map;
 }
@@ -256,6 +308,11 @@ export function extractStickerFieldMap(sticker: StickerInput): Map<string, { raw
   put("colorVariant", sticker.colorVariant);
   put("sizeVariant", sticker.sizeVariant);
   put("category", sticker.category);
+  put("cmlNumber", normalizeComplianceValue(sticker.cmlNumber));
+  put("isStandard", normalizeComplianceValue(sticker.isStandard));
+  put("complianceType", normalizeComplianceValue(sticker.complianceType));
+  put("complianceYear", normalizeComplianceValue(sticker.complianceYear));
+  put("complianceCategory", normalizeComplianceValue(sticker.complianceCategory));
 
   return map;
 }
@@ -345,6 +402,19 @@ export function mapProductToStickerFields(
         usedStickerNorms.add(normKey(alias));
         break;
       }
+    }
+
+    if (
+      def.canonicalKey === "cmlNumber" ||
+      def.canonicalKey === "isStandard" ||
+      def.canonicalKey === "complianceType" ||
+      def.canonicalKey === "complianceYear" ||
+      def.canonicalKey === "complianceCategory"
+    ) {
+      masterValue = normalizeComplianceValue(masterValue);
+      stickerValue = normalizeComplianceValue(stickerValue);
+      if (masterValue === null) masterSourceKey = null;
+      if (stickerValue === null) stickerSourceKey = null;
     }
 
     mapped.push({

@@ -50,7 +50,7 @@ export default function StickerLibraryPage() {
   const [statusFilter, setStatusFilter] = useState<"all" | ExtractionStatus>("all");
   const [pageIndex, setPageIndex] = useState(0);
   const [pageSize, setPageSize] = useState(10);
-  const [selectedSticker, setSelectedSticker] = useState<StickerReference | null>(null);
+  const [selectedStickerId, setSelectedStickerId] = useState<string | null>(null);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -101,7 +101,7 @@ export default function StickerLibraryPage() {
         description: `Created independent copy "${data.template.name}".`,
         variant: "success",
       });
-    } catch {}
+    } catch { }
   }, [pushToast]);
 
   const handleDocxUpload = async (file: File) => {
@@ -183,6 +183,11 @@ export default function StickerLibraryPage() {
     const start = pageIndex * pageSize;
     return filtered.slice(start, start + pageSize);
   }, [filtered, pageIndex, pageSize]);
+
+  const selectedSticker = useMemo(
+    () => (selectedStickerId ? stickers.find((s) => s.id === selectedStickerId) ?? null : null),
+    [stickers, selectedStickerId]
+  );
 
   return (
     <motion.div
@@ -362,8 +367,8 @@ export default function StickerLibraryPage() {
                 <tbody className="divide-y divide-[#EAEAE7]">
                   {paged.map((doc) => (
                     <tr
-                      key={doc.id}
-                      onClick={() => setSelectedSticker(doc)}
+                      key={doc.id || doc.stickerIdentifier}
+                      onClick={() => setSelectedStickerId(doc.id)}
                       className="cursor-pointer transition-colors hover:bg-[#FAFAF8]"
                     >
                       <td className="max-w-[260px] px-4 py-3">
@@ -404,7 +409,7 @@ export default function StickerLibraryPage() {
                           <StickerPreviewModal sticker={doc} />
                           <button
                             type="button"
-                            onClick={() => setSelectedSticker(doc)}
+                            onClick={() => setSelectedStickerId(doc.id)}
                             className="inline-flex items-center gap-1 rounded-lg border border-[#EAEAE7] bg-white px-2.5 py-1 text-xs font-medium text-[#171717] hover:border-[#171717] hover:bg-[#F5F5F2]"
                           >
                             Inspect
@@ -434,7 +439,7 @@ export default function StickerLibraryPage() {
       {/* Document detail drawer */}
       <StickerDetailDrawer
         sticker={selectedSticker}
-        onClose={() => setSelectedSticker(null)}
+        onClose={() => setSelectedStickerId(null)}
       />
 
       {/* My Created Stickers Section */}
@@ -541,12 +546,12 @@ export default function StickerLibraryPage() {
       {createEditorOpen && (
         <>
           <div
-            className="fixed inset-0 z-40 bg-black/40 backdrop-blur-sm"
+            className="fixed inset-0 z-40 bg-black/40 backdrop-blur-sm print:hidden"
             onClick={() => setCreateEditorOpen(false)}
-            aria-hidden
+            aria-hidden="true"
           />
           <div
-            className="fixed inset-x-4 top-[4vh] z-50 mx-auto max-h-[92vh] max-w-5xl overflow-y-auto rounded-2xl border border-[#EAEAE7] bg-white p-6 shadow-2xl"
+            className="fixed inset-x-4 top-[4vh] z-50 mx-auto max-h-[92vh] max-w-5xl overflow-y-auto rounded-2xl border border-[#EAEAE7] bg-white p-6 shadow-2xl print:hidden"
             role="dialog"
             aria-modal="true"
           >

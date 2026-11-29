@@ -48,6 +48,12 @@ export interface Product {
   type?: string;
   componentProductCode?: string;
   catalogCategory?: string;
+  cmlNumber?: string;
+  isStandard?: string;
+  complianceType?: string;
+  complianceYear?: string;
+  complianceCategory?: string;
+  manualEditedFields?: string[];
   skuFamily?: string;
   rawData?: Record<string, string>;
 }
@@ -72,6 +78,12 @@ export interface StickerReference {
   colorVariant?: string;
   sizeVariant?: string;
   category?: string;
+  cmlNumber?: string;
+  isStandard?: string;
+  complianceType?: string;
+  complianceYear?: string;
+  complianceCategory?: string;
+  originalExtracted?: Record<string, string | number | null>;
   familyKey?: string;
   missingFields: string[];
   extractionStatus: ExtractionStatus;

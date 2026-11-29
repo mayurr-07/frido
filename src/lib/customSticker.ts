@@ -2,12 +2,16 @@
  * Pure helpers for Custom Sticker Template field binding & live preview resolution.
  */
 
+import { normalizeComplianceValue } from "@/lib/compliance";
+
 export interface CustomTemplateField {
   fieldKey: string;
   label: string;
   sourceType?: "master" | "static";
   sourceKey?: string;
   staticText?: string;
+  visible?: boolean;
+  required?: boolean;
   x: number;
   y: number;
   fontSize: number;
@@ -32,6 +36,12 @@ export interface BoundMasterProduct {
   mrp?: number;
   type?: string;
   catalogCategory?: string;
+  cmlNumber?: string | null;
+  isStandard?: string | null;
+  complianceType?: string | null;
+  complianceYear?: string | null;
+  complianceCategory?: string | null;
+  manualEditedFields?: string[];
   rawData?: Record<string, string>;
 }
 
@@ -48,6 +58,11 @@ export const MASTER_SOURCE_ATTRIBUTES: Array<{ key: string; label: string }> = [
   { key: "categoryCode", label: "Category Code" },
   { key: "catalogCategory", label: "Catalog Category" },
   { key: "type", label: "Product Type" },
+  { key: "cmlNumber", label: "CML Number" },
+  { key: "isStandard", label: "IS Standard" },
+  { key: "complianceType", label: "Compliance Type" },
+  { key: "complianceYear", label: "Year" },
+  { key: "complianceCategory", label: "Category" },
 ];
 
 export function getMasterSourceOptions(
@@ -117,6 +132,16 @@ export function resolveMasterProductValue(
       return str(product.catalogCategory) ?? str(raw["Catalog Category Full Name"]);
     case "type":
       return str(product.type) ?? str(raw["Type"]);
+    case "cmlNumber":
+      return normalizeComplianceValue(product.cmlNumber ?? raw["CML Number"] ?? raw["cmlNumber"]);
+    case "isStandard":
+      return normalizeComplianceValue(product.isStandard ?? raw["IS Standard"] ?? raw["isStandard"]);
+    case "complianceType":
+      return normalizeComplianceValue(product.complianceType ?? raw["Compliance Type"] ?? raw["complianceType"]);
+    case "complianceYear":
+      return normalizeComplianceValue(product.complianceYear ?? raw["Year"] ?? raw["Compliance Year"] ?? raw["complianceYear"]);
+    case "complianceCategory":
+      return normalizeComplianceValue(product.complianceCategory ?? raw["Category"] ?? raw["Compliance Category"] ?? raw["complianceCategory"]);
     case "weightG":
       return str(product.weightG) ?? str(raw["Weight (gms)"]);
     case "dimensions": {
@@ -181,4 +206,22 @@ export function resolveTemplateFieldDisplay(
   }
 
   return { text: resolved, isMissing: false, isUnbound: false };
+}
+
+/**
+ * Reorder a configured field cleanly up or down in the field stack / display sequence.
+ */
+export function reorderTemplateField(
+  fields: CustomTemplateField[],
+  fieldKey: string,
+  direction: "up" | "down"
+): CustomTemplateField[] {
+  const idx = fields.findIndex((f) => f.fieldKey === fieldKey);
+  if (idx === -1) return fields;
+  const targetIdx = direction === "up" ? idx - 1 : idx + 1;
+  if (targetIdx < 0 || targetIdx >= fields.length) return fields;
+  const copy = [...fields];
+  const [moved] = copy.splice(idx, 1);
+  copy.splice(targetIdx, 0, moved);
+  return copy;
 }

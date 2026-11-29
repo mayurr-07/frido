@@ -79,6 +79,11 @@ export async function POST(request: NextRequest) {
       costPrice: product.costPrice,
       type: product.type,
       catalogCategory: product.catalogCategory,
+      cmlNumber: product.cmlNumber,
+      isStandard: product.isStandard,
+      complianceType: product.complianceType,
+      complianceYear: product.complianceYear,
+      complianceCategory: product.complianceCategory,
       rawData: product.rawData,
     };
 

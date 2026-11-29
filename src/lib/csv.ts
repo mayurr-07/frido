@@ -1,8 +1,9 @@
 import Papa from "papaparse";
+import { normalizeComplianceValue, normalizeCsvComplianceType } from "@/lib/compliance";
 
 /** The full Item Master field set. Unknown columns are preserved in `raw`. */
 export const ITEM_MASTER_FIELDS = [
-  { key: "categoryCode", label: "Category Code", aliases: ["category code", "category_code", "category"] },
+  { key: "categoryCode", label: "Category Code", aliases: ["category code", "category_code"] },
   { key: "productCode", label: "Product Code", aliases: ["product code", "product_code", "sku", "code", "item code"], required: true },
   { key: "name", label: "Name", aliases: ["name", "product name", "product_name", "item name", "title"], required: true },
   { key: "description", label: "Description", aliases: ["description", "desc", "product description"] },
@@ -21,6 +22,11 @@ export const ITEM_MASTER_FIELDS = [
   { key: "type", label: "Type", aliases: ["type", "product type"] },
   { key: "componentProductCode", label: "Component Product Code", aliases: ["component product code", "component_product_code", "component code"] },
   { key: "catalogCategory", label: "Catalog Category Full Name", aliases: ["catalog category full name", "catalog_category_full_name", "catalog category"] },
+  { key: "cmlNumber", label: "CML Number", aliases: ["cml number", "cml_number", "cml no", "cml no.", "cm/l", "cm l number", "cml", "bis cml"] },
+  { key: "isStandard", label: "IS Standard", aliases: ["is standard", "is_standard", "is code", "is_code", "is no", "indian standard", "bis standard"] },
+  { key: "complianceType", label: "Compliance Type", aliases: ["compliance type", "compliance_type", "bis type", "is type", "certification type"] },
+  { key: "complianceYear", label: "Year", aliases: ["compliance year", "compliance_year", "bis year", "is year", "year"] },
+  { key: "complianceCategory", label: "Category", aliases: ["compliance category", "compliance_category", "bis category", "is category", "category"] },
 ] as const;
 
 export const REQUIRED_COLUMNS = ITEM_MASTER_FIELDS.filter((f) => "required" in f && f.required).map(
@@ -47,6 +53,11 @@ export type ParsedProductData = {
   type: string | null;
   componentProductCode: string | null;
   catalogCategory: string | null;
+  cmlNumber: string | null;
+  isStandard: string | null;
+  complianceType: string | null;
+  complianceYear: string | null;
+  complianceCategory: string | null;
 };
 
 export type ParsedRow = {
@@ -230,6 +241,11 @@ export function parseItemMasterCsv(text: string, filename: string): ParsedCsv {
       type: get("type"),
       componentProductCode: get("componentProductCode"),
       catalogCategory: get("catalogCategory"),
+      cmlNumber: normalizeComplianceValue(get("cmlNumber")),
+      isStandard: normalizeComplianceValue(get("isStandard")),
+      complianceType: normalizeCsvComplianceType(get("complianceType"), get("type")),
+      complianceYear: normalizeComplianceValue(get("complianceYear")),
+      complianceCategory: normalizeComplianceValue(get("complianceCategory")),
     };
 
     return {

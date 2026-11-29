@@ -5,17 +5,18 @@
  *
  * Print architecture:
  *  - On screen, labels render inside the interactive scrollable modal (`print:hidden`).
- *  - For printing, a React Portal renders `#barcode-print-portal` directly under
- *    `document.body` (hidden on screen via CSS, visible during `@media print`),
- *    while `body > *:not(#barcode-print-portal)` is hidden. This avoids hiding
- *    ancestor modal/layout wrappers and allows natural multi-page pagination
- *    for large label runs (e.g. 20 or 100 labels).
+ *  - For printing, `<PrintPortal>` renders a single `.barcode-print-grid` container
+ *    with exact N `<BarcodeLabel>` cards inside `#frido-print-portal` directly under
+ *    `document.body`. Central `@media print` rules in `globals.css` hide everything
+ *    else on the page and use inline-block card layout so multi-page runs (1, 20, 100)
+ *    never produce duplicate pages or Chromium flex-wrap artifacts.
  */
 
-import React, { useCallback } from "react";
-import { createPortal } from "react-dom";
+import React, { useMemo } from "react";
 import { X, Printer } from "lucide-react";
 import { BarcodeLabel } from "./BarcodeLabel";
+import { PrintPortal } from "@/components/shared/PrintPortal";
+import { usePrintTrigger } from "@/lib/usePrintTrigger";
 import type { ValidatedProduct } from "./SkuBarcodeFlow";
 
 interface BarcodePreviewModalProps {
@@ -31,29 +32,8 @@ export function BarcodePreviewModal({
   barcodeValue,
   onClose,
 }: BarcodePreviewModalProps) {
-  const handlePrint = useCallback(() => {
-    window.print();
-  }, []);
-
-  const labels = Array.from({ length: quantity }, (_, i) => i);
-
-  const printPortal =
-    typeof document !== "undefined"
-      ? createPortal(
-          <div id="barcode-print-portal" aria-hidden="true">
-            {labels.map((i) => (
-              <BarcodeLabel
-                key={`print-${i}`}
-                barcodeValue={barcodeValue}
-                productName={product.name}
-                mrp={product.mrp}
-                bordered
-              />
-            ))}
-          </div>,
-          document.body
-        )
-      : null;
+  const triggerPrint = usePrintTrigger();
+  const labels = useMemo(() => Array.from({ length: quantity }, (_, i) => i), [quantity]);
 
   return (
     <>
@@ -61,10 +41,10 @@ export function BarcodePreviewModal({
       <div
         className="fixed inset-0 z-40 bg-black/40 backdrop-blur-sm print:hidden"
         onClick={onClose}
-        aria-hidden
+        aria-hidden="true"
       />
 
-      {/* Interactive Modal Panel (hidden during print; portal takes over) */}
+      {/* Interactive Modal Panel (hidden during print; PrintPortal takes over) */}
       <div
         className="fixed inset-x-4 top-[5vh] z-50 mx-auto flex max-h-[90vh] max-w-4xl flex-col overflow-hidden rounded-2xl border border-[#EAEAE7] bg-white shadow-2xl print:hidden"
         role="dialog"
@@ -82,7 +62,7 @@ export function BarcodePreviewModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={handlePrint}
+              onClick={triggerPrint}
               className="inline-flex items-center gap-1.5 rounded-[9px] bg-[#171717] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#333]"
             >
               <Printer className="h-3.5 w-3.5" />
@@ -106,7 +86,7 @@ export function BarcodePreviewModal({
           >
             {labels.map((i) => (
               <BarcodeLabel
-                key={i}
+                key={`screen-${i}`}
                 barcodeValue={barcodeValue}
                 productName={product.name}
                 mrp={product.mrp}
@@ -117,38 +97,19 @@ export function BarcodePreviewModal({
         </div>
       </div>
 
-      {printPortal}
-
-      {/* Print-only stylesheet: hides app shell & modal, prints multi-page grid */}
-      <style>{`
-        #barcode-print-portal {
-          display: none;
-        }
-        @media print {
-          @page {
-            margin: 8mm;
-          }
-          body > *:not(#barcode-print-portal) {
-            display: none !important;
-          }
-          #barcode-print-portal {
-            display: flex !important;
-            flex-wrap: wrap !important;
-            align-content: flex-start !important;
-            gap: 8px !important;
-            width: 100% !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            background: #ffffff !important;
-            print-color-adjust: exact !important;
-            -webkit-print-color-adjust: exact !important;
-          }
-          #barcode-print-portal .barcode-label-card {
-            break-inside: avoid !important;
-            page-break-inside: avoid !important;
-          }
-        }
-      `}</style>
+      <PrintPortal>
+        <div className="barcode-print-grid">
+          {labels.map((i) => (
+            <BarcodeLabel
+              key={`print-${i}`}
+              barcodeValue={barcodeValue}
+              productName={product.name}
+              mrp={product.mrp}
+              bordered
+            />
+          ))}
+        </div>
+      </PrintPortal>
     </>
   );
 }

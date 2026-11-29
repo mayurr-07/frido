@@ -4,6 +4,7 @@ import {
   auditEvents,
   csvBatches,
   importedProducts,
+  masterProducts,
   matchResults,
   processingRuns,
   productFamilyMappings,
@@ -17,6 +18,7 @@ import type { SessionUser } from "@/server/auth";
 import { ApiError } from "@/server/errors";
 import { ENGINE_VERSION, matchBatch, type EngineMapping, type EngineProduct, type EngineSticker } from "@/server/matching/engine";
 import { extractStickerFromDocx } from "@/server/docx/extract";
+import { syncMasterProductsFromCsv } from "@/server/masterProductSync";
 import type { ParsedCsv } from "@/lib/csv";
 import type {
   ActivityEvent,
@@ -227,6 +229,12 @@ function toSticker(row: StickerRow): StickerReference {
     colorVariant: row.colorVariant ?? undefined,
     sizeVariant: row.sizeVariant ?? undefined,
     category: row.category ?? undefined,
+    cmlNumber: row.cmlNumber ?? undefined,
+    isStandard: row.isStandard ?? undefined,
+    complianceType: row.complianceType ?? undefined,
+    complianceYear: row.complianceYear ?? undefined,
+    complianceCategory: row.complianceCategory ?? undefined,
+    originalExtracted: row.originalExtracted ?? undefined,
     familyKey: row.familyKey ?? undefined,
     missingFields: row.missingFields ?? [],
     extractionStatus: row.extractionStatus,
@@ -396,6 +404,42 @@ export async function hydrateMatchRows(rows: ProductSelectRow[]): Promise<MatchR
     }
   }
 
+  // Bulk hydrate canonical master_products compliance fields so global edits reflect immediately
+  const skus = Array.from(
+    new Set(rows.map((r) => r.product.productCode.trim().toUpperCase()).filter(Boolean))
+  );
+  const masterBySku = new Map<
+    string,
+    {
+      cmlNumber: string | null;
+      isStandard: string | null;
+      complianceType: string | null;
+      complianceYear: string | null;
+      complianceCategory: string | null;
+      manualEditedFields: string[];
+    }
+  >();
+  if (skus.length > 0) {
+    for (let i = 0; i < skus.length; i += 500) {
+      const slice = skus.slice(i, i + 500);
+      const mpRows = await db
+        .select({
+          productCode: masterProducts.productCode,
+          cmlNumber: masterProducts.cmlNumber,
+          isStandard: masterProducts.isStandard,
+          complianceType: masterProducts.complianceType,
+          complianceYear: masterProducts.complianceYear,
+          complianceCategory: masterProducts.complianceCategory,
+          manualEditedFields: masterProducts.manualEditedFields,
+        })
+        .from(masterProducts)
+        .where(inArray(masterProducts.productCode, slice));
+      for (const mp of mpRows) {
+        masterBySku.set(mp.productCode.trim().toUpperCase(), mp);
+      }
+    }
+  }
+
   return rows.map((row) => {
     const sticker = row.sticker
       ? toSticker({
@@ -405,6 +449,7 @@ export async function hydrateMatchRows(rows: ProductSelectRow[]): Promise<MatchR
         })
       : null;
     const p = row.product;
+    const master = masterBySku.get(p.productCode.trim().toUpperCase());
     const candidateIds: string[] = (row.candidateStickerIds as string[]) ?? [];
     const candidateStickers = candidateIds
       .map((id) => candidateStickerMap.get(id))
@@ -439,6 +484,12 @@ export async function hydrateMatchRows(rows: ProductSelectRow[]): Promise<MatchR
         type: p.type ?? undefined,
         componentProductCode: p.componentProductCode ?? undefined,
         catalogCategory: p.catalogCategory ?? undefined,
+        cmlNumber: master?.cmlNumber ?? undefined,
+        isStandard: master?.isStandard ?? undefined,
+        complianceType: master?.complianceType ?? undefined,
+        complianceYear: master?.complianceYear ?? undefined,
+        complianceCategory: master?.complianceCategory ?? undefined,
+        manualEditedFields: master?.manualEditedFields ?? [],
         rawData: projectDimensionAndWeightRawData(p.rawData),
       },
       matchedSticker: sticker,
@@ -678,7 +729,20 @@ export async function createBatchFromCsv(options: {
       mrp: row.data.mrp,
       type: row.data.type,
       catalogCategory: row.data.catalogCategory,
+      cmlNumber: row.data.cmlNumber,
+      isStandard: row.data.isStandard,
+      complianceType: row.data.complianceType,
+      complianceYear: row.data.complianceYear,
+      complianceCategory: row.data.complianceCategory,
     }));
+
+    const syncStats = await syncMasterProductsFromCsv({
+      executor: tx,
+      parsed,
+      batchId: batch.id,
+      user,
+      syncedAt: uploadedAt,
+    });
 
     const results = matchBatch(engineProducts, stickers, mappings);
 
@@ -771,6 +835,11 @@ async function fetchEngineStickers(): Promise<EngineSticker[]> {
     mrp: num(sticker.mrp) ?? null,
     dimensions: sticker.dimensions,
     netQuantity: sticker.netQuantity,
+    cmlNumber: sticker.cmlNumber,
+    isStandard: sticker.isStandard,
+    complianceType: sticker.complianceType,
+    complianceYear: sticker.complianceYear,
+    complianceCategory: sticker.complianceCategory,
     extractionStatus: sticker.extractionStatus,
     extractionNote: sticker.extractionNote,
     familyKey: sticker.familyKey,
@@ -1139,6 +1208,18 @@ export async function addStickerDocx(options: {
         colorVariant: extracted.colorVariant,
         sizeVariant: extracted.sizeVariant,
         category: extracted.familyKey,
+        cmlNumber: extracted.cmlNumber,
+        isStandard: extracted.isStandard,
+        complianceType: extracted.complianceType,
+        complianceYear: extracted.complianceYear,
+        complianceCategory: extracted.complianceCategory,
+        originalExtracted: {
+          cmlNumber: extracted.cmlNumber,
+          isStandard: extracted.isStandard,
+          complianceType: extracted.complianceType,
+          complianceYear: extracted.complianceYear,
+          complianceCategory: extracted.complianceCategory,
+        },
         missingFields: extracted.missingFields,
         extractionStatus,
         extractionNote: note,

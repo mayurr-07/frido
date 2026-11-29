@@ -1,4 +1,5 @@
 import mammoth from "mammoth";
+import { normalizeComplianceValue } from "@/lib/compliance";
 
 export type ExtractedSticker = {
   stickerIdentifier: string | null;
@@ -15,6 +16,11 @@ export type ExtractedSticker = {
   countryOfOrigin: string | null;
   mrp: number | null;
   customerCare: string | null;
+  cmlNumber: string | null;
+  isStandard: string | null;
+  complianceType: string | null;
+  complianceYear: string | null;
+  complianceCategory: string | null;
   missingFields: string[];
   extractionStatus: "extracted" | "needs_attention" | "conflicted";
   extractionNote: string | null;
@@ -37,6 +43,11 @@ const FIELD_LABELS: Array<{ key: keyof ExtractedSticker; labels: string[] }> = [
   { key: "countryOfOrigin", labels: ["country of origin", "origin", "made in"] },
   { key: "mrp", labels: ["mrp", "maximum retail price", "mrp (incl. of all taxes)", "mrp inclusive of all taxes"] },
   { key: "customerCare", labels: ["customer care", "customer care details", "for customer care", "contact us", "care"] },
+  { key: "cmlNumber", labels: ["cml number", "cml no.", "cml no", "cm/l no.", "cm/l number", "cm/l", "cml", "licence no", "license no"] },
+  { key: "isStandard", labels: ["is standard", "is code", "indian standard", "bis standard", "is no"] },
+  { key: "complianceType", labels: ["compliance type", "bis type", "is type", "type"] },
+  { key: "complianceYear", labels: ["compliance year", "bis year", "is year", "year"] },
+  { key: "complianceCategory", labels: ["compliance category", "bis category", "is category", "category"] },
 ];
 
 function decodeEntities(value: string): string {
@@ -210,6 +221,11 @@ export async function extractStickerFromDocx(
     countryOfOrigin: fields.countryOfOrigin ?? null,
     mrp: declaredMrp,
     customerCare: fields.customerCare ?? null,
+    cmlNumber: normalizeComplianceValue(fields.cmlNumber),
+    isStandard: normalizeComplianceValue(fields.isStandard),
+    complianceType: normalizeComplianceValue(fields.complianceType),
+    complianceYear: normalizeComplianceValue(fields.complianceYear),
+    complianceCategory: normalizeComplianceValue(fields.complianceCategory),
     missingFields,
     extractionStatus,
     extractionNote,

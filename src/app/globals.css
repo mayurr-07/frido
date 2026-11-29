@@ -78,3 +78,67 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* -------------------------------------------------------------------------- */
+/* Authoritative Print Layout (Barcode Labels, Price Stickers & Reports)      */
+/* -------------------------------------------------------------------------- */
+#frido-print-portal {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 8mm;
+  }
+
+  /* Reset root box height & overflow so Chromium never splits or duplicates fixed shells */
+  html,
+  body {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #171717 !important;
+  }
+
+  /* Hide the entire interactive workspace & modals during print when PrintPortal is active */
+  body:has(> #frido-print-portal) > *:not(#frido-print-portal) {
+    display: none !important;
+  }
+
+  #frido-print-portal {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  /* Block/inline-block label flow avoids Chromium flex-wrap print pagination duplication bugs */
+  #frido-print-portal .barcode-print-grid {
+    display: block !important;
+    font-size: 0;
+  }
+
+  #frido-print-portal .barcode-label-card {
+    display: inline-flex !important;
+    vertical-align: top !important;
+    margin: 0 8px 8px 0 !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    font-size: 12px;
+  }
+
+  #frido-print-portal .sticker-print-card {
+    max-width: 120mm !important;
+    margin: 0 auto !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+}

@@ -16,6 +16,7 @@ import {
   History,
   Loader2,
   Package,
+  Pencil,
   ShieldCheck,
   XCircle,
 } from "lucide-react";
@@ -29,6 +30,7 @@ import { EmptyState } from "@/components/shared/EmptyState";
 import { TableLoadingSkeleton } from "@/components/shared/LoadingSkeleton";
 import { StickerDetailDrawer } from "@/components/stickers/StickerDetailDrawer";
 import { StickerPreviewModal } from "@/components/stickers/StickerPreviewModal";
+import { ComplianceEditModal } from "@/components/shared/ComplianceEditModal";
 import { compareProductWithSticker } from "@/server/matching/fieldComparator";
 import { cn, formatCurrency, formatDateTime } from "@/lib/utils";
 
@@ -40,14 +42,19 @@ function ReviewMatchesContent() {
     matches,
     activeBatch,
     stickers,
+    user,
     approveMatch,
     rejectMatch,
     keepForLater,
     markUnmatched,
     engineVersion,
   } = useFridoStore();
+  const isAdmin = user?.role === "super_admin";
 
   const [queueFilter, setQueueFilter] = useState<"pending" | "all">("pending");
+  const [editComplianceTarget, setEditComplianceTarget] = useState<
+    "master_product" | "sticker_reference" | null
+  >(null);
   const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
   const activeMatchId = selectedMatchId ?? paramMatchId;
   const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
@@ -138,6 +145,11 @@ function ReviewMatchesContent() {
         mrp: currentMatch.product.mrp,
         type: currentMatch.product.type,
         catalogCategory: currentMatch.product.catalogCategory,
+        cmlNumber: currentMatch.product.cmlNumber,
+        isStandard: currentMatch.product.isStandard,
+        complianceType: currentMatch.product.complianceType,
+        complianceYear: currentMatch.product.complianceYear,
+        complianceCategory: currentMatch.product.complianceCategory,
         rawData: currentMatch.product.rawData,
       },
       {
@@ -157,6 +169,11 @@ function ReviewMatchesContent() {
         colorVariant: activeSticker.colorVariant,
         sizeVariant: activeSticker.sizeVariant,
         category: activeSticker.category,
+        cmlNumber: activeSticker.cmlNumber,
+        isStandard: activeSticker.isStandard,
+        complianceType: activeSticker.complianceType,
+        complianceYear: activeSticker.complianceYear,
+        complianceCategory: activeSticker.complianceCategory,
         familyKey: activeSticker.familyKey,
         extractionStatus: activeSticker.extractionStatus,
       }
@@ -271,6 +288,11 @@ function ReviewMatchesContent() {
     { label: "Dimensions", value: currentMatch.product.dimensions },
     { label: "MRP", value: formatCurrency(currentMatch.product.mrp) },
     { label: "Type", value: currentMatch.product.type },
+    { label: "CML Number", value: currentMatch.product.cmlNumber ?? "Not set" },
+    { label: "IS Standard", value: currentMatch.product.isStandard ?? "Not set" },
+    { label: "Compliance Type", value: currentMatch.product.complianceType ?? "Not set" },
+    { label: "Year", value: currentMatch.product.complianceYear ?? "Not set" },
+    { label: "Category", value: currentMatch.product.complianceCategory ?? "Not set" },
   ].filter((f) => Boolean(f.value));
 
   // Only genuinely extracted fields are shown; absent data is explicitly labelled.
@@ -296,6 +318,11 @@ function ReviewMatchesContent() {
               : undefined,
         },
         { label: "Customer Care Details", value: activeSticker.customerCareDetails },
+        { label: "CML Number", value: activeSticker.cmlNumber ?? "Not set" },
+        { label: "IS Standard", value: activeSticker.isStandard ?? "Not set" },
+        { label: "Compliance Type", value: activeSticker.complianceType ?? "Not set" },
+        { label: "Year", value: activeSticker.complianceYear ?? "Not set" },
+        { label: "Category", value: activeSticker.complianceCategory ?? "Not set" },
       ].filter((f) => Boolean(f.value))
     : [];
 
@@ -478,9 +505,21 @@ function ReviewMatchesContent() {
                 Item Master Product (CSV)
               </h2>
             </div>
-            <span className="font-mono text-xs font-semibold text-[#666666]">
-              {currentMatch.product.productCode}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-xs font-semibold text-[#666666]">
+                {currentMatch.product.productCode}
+              </span>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setEditComplianceTarget("master_product")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#DCDCD7] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#171717] hover:bg-[#F5F5F2]"
+                >
+                  <Pencil className="h-3 w-3" />
+                  Edit Attributes
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="divide-y divide-[#EAEAE7] p-5 pt-2">
@@ -518,7 +557,17 @@ function ReviewMatchesContent() {
             </div>
 
             {activeSticker && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setEditComplianceTarget("sticker_reference")}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#DCDCD7] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#171717] hover:bg-[#F5F5F2]"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    Edit Metadata
+                  </button>
+                )}
                 <StickerPreviewModal
                   sticker={activeSticker}
                   productCode={currentMatch.product.productCode}
@@ -865,6 +914,47 @@ function ReviewMatchesContent() {
         sticker={inspectSticker}
         onClose={() => setInspectSticker(null)}
       />
+
+      <ComplianceEditModal
+        open={editComplianceTarget === "master_product"}
+        onClose={() => setEditComplianceTarget(null)}
+        entityType="master_product"
+        entityId={currentMatch.product.productCode}
+        entityTitle={currentMatch.product.name}
+        identifierLabel={currentMatch.product.productCode}
+        initialValues={{
+          cmlNumber: currentMatch.product.cmlNumber ?? null,
+          isStandard: currentMatch.product.isStandard ?? null,
+          complianceType: currentMatch.product.complianceType ?? null,
+          complianceYear: currentMatch.product.complianceYear ?? null,
+          complianceCategory: currentMatch.product.complianceCategory ?? null,
+        }}
+      />
+
+      {activeSticker && (
+        <ComplianceEditModal
+          open={editComplianceTarget === "sticker_reference"}
+          onClose={() => setEditComplianceTarget(null)}
+          entityType="sticker_reference"
+          entityId={activeSticker.id}
+          entityTitle={activeSticker.productName}
+          identifierLabel={activeSticker.stickerIdentifier}
+          initialValues={{
+            stickerIdentifier: activeSticker.stickerIdentifier,
+            productName: activeSticker.productName,
+            commonName: activeSticker.commonName ?? null,
+            netQuantity: activeSticker.netQuantity ?? null,
+            dimensions: activeSticker.dimensions ?? null,
+            mrp: activeSticker.mrp ?? null,
+            customerCareDetails: activeSticker.customerCareDetails ?? null,
+            cmlNumber: activeSticker.cmlNumber ?? null,
+            isStandard: activeSticker.isStandard ?? null,
+            complianceType: activeSticker.complianceType ?? null,
+            complianceYear: activeSticker.complianceYear ?? null,
+            complianceCategory: activeSticker.complianceCategory ?? null,
+          }}
+        />
+      )}
     </motion.div>
   );
 }

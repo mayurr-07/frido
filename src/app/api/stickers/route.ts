@@ -26,6 +26,8 @@ export async function GET() {
       ok: true,
       stickers: rows.map((row) => ({
         ...row.reference,
+        mrp: row.reference.mrp ? Number(row.reference.mrp) : undefined,
+        customerCareDetails: row.reference.customerCare ?? undefined,
         documentName: row.documentName,
         documentSource: row.documentSource,
       })),

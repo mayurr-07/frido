@@ -2,8 +2,8 @@ import "server-only";
 
 import { createHash, randomBytes } from "node:crypto";
 import { cache } from "react";
-import { cookies } from "next/headers";
-import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { cookies, headers } from "next/headers";
+import { and, asc, eq, gt } from "drizzle-orm";
 import { db } from "@/db";
 import { sessions, users } from "@/db/schema";
 import { ApiError } from "@/server/errors";
@@ -48,11 +48,20 @@ export async function createSession(userId: string): Promise<void> {
     expiresAt,
   });
 
+  const hdrs = await headers();
+  const proto = hdrs.get("x-forwarded-proto")?.toLowerCase();
+  const host = (hdrs.get("x-forwarded-host") || hdrs.get("host") || "").toLowerCase();
+  const isLocalHost =
+    host.startsWith("127.0.0.1") ||
+    host.startsWith("localhost") ||
+    host.startsWith("[::1]");
+  const isLocalHttp = proto === "http" || isLocalHost;
+
   const jar = await cookies();
   jar.set(SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: process.env.NODE_ENV === "production" && !isLocalHttp,
     path: "/",
     expires: expiresAt,
   });
@@ -101,14 +110,15 @@ const loadSessionUser = cache(async (): Promise<SessionUser | null> => {
 });
 
 /**
- * Single-user workspace fallback.
+ * Development single-user fallback (NON-PRODUCTION ONLY, NEVER SUPER_ADMIN).
  *
- * The login screen has been removed for this stage, so requests without a session resolve to
- * the active workspace owner (SUPER_ADMIN preferred). This keeps every audit trail, review
- * decision and report attributed to a real database user instead of a fake identity.
- * Re-enable enforced sessions by setting AUTH_REQUIRED=1 and restoring the /login route.
+ * Authentication is strictly enforced whenever `NODE_ENV === "production"` or `AUTH_REQUIRED === "1"`.
+ * Even when single-user fallback is active in non-production environments, unauthenticated callers
+ * ONLY ever resolve to a read-only `employee` identity — NEVER `super_admin`.
+ * Privileged admin mutations (`requireAdmin`) require an authenticated `super_admin` session.
  */
 const loadFallbackUser = cache(async (): Promise<SessionUser | null> => {
+  if (isAuthEnforced()) return null;
   assertEnv();
   const rows = await db
     .select({
@@ -120,8 +130,8 @@ const loadFallbackUser = cache(async (): Promise<SessionUser | null> => {
       preferences: users.preferences,
     })
     .from(users)
-    .where(eq(users.isActive, true))
-    .orderBy(sql`case when ${users.role} = 'super_admin' then 0 else 1 end`, asc(users.createdAt))
+    .where(and(eq(users.isActive, true), eq(users.role, "employee")))
+    .orderBy(asc(users.createdAt))
     .limit(1);
 
   const row = rows[0];
@@ -131,23 +141,21 @@ const loadFallbackUser = cache(async (): Promise<SessionUser | null> => {
       email: row.email,
       displayName: row.displayName,
       jobTitle: row.jobTitle,
-      role: row.role,
+      role: "employee",
       preferences: row.preferences ?? {},
     };
   }
 
-  // If no user exists in the database (e.g. fresh database setup),
-  // automatically create the primary workspace owner so that operations
-  // have a real database user to attribute foreign keys and audit logs to.
+  // If no employee user exists in non-production local setup, create a standard least-privilege employee.
   try {
     const [created] = await db
       .insert(users)
       .values({
-        email: "admin@myfrido.com",
+        email: "ops@myfrido.com",
         passwordHash: hashPassword("Frido@2026"),
-        displayName: "Aarav Mehta",
-        jobTitle: "Product Operations Lead",
-        role: "super_admin",
+        displayName: "Priya Nair",
+        jobTitle: "Packaging & Compliance Executive",
+        role: "employee",
         preferences: {},
       })
       .returning();
@@ -158,19 +166,19 @@ const loadFallbackUser = cache(async (): Promise<SessionUser | null> => {
         email: created.email,
         displayName: created.displayName,
         jobTitle: created.jobTitle,
-        role: created.role,
+        role: "employee",
         preferences: created.preferences ?? {},
       };
     }
   } catch (err) {
-    console.error("[auth] failed to auto-provision initial workspace owner:", err);
+    console.error("[auth] failed to auto-provision non-privileged workspace user:", err);
   }
 
   return null;
 });
 
 export function isAuthEnforced(): boolean {
-  return process.env.AUTH_REQUIRED === "1";
+  return process.env.NODE_ENV === "production" || process.env.AUTH_REQUIRED === "1";
 }
 
 export async function getSessionUser(): Promise<SessionUser | null> {

@@ -59,6 +59,11 @@ export async function GET(
           color: p.color,
           size: p.size,
           scanIdentifier: p.scanIdentifier,
+          cmlNumber: p.cmlNumber,
+          isStandard: p.isStandard,
+          complianceType: p.complianceType,
+          complianceYear: p.complianceYear,
+          complianceCategory: p.complianceCategory,
         };
         comparison = compareProductWithSticker(
           {
@@ -76,6 +81,11 @@ export async function GET(
             mrp: p.mrp,
             type: p.type,
             catalogCategory: p.catalogCategory,
+            cmlNumber: p.cmlNumber,
+            isStandard: p.isStandard,
+            complianceType: p.complianceType,
+            complianceYear: p.complianceYear,
+            complianceCategory: p.complianceCategory,
             rawData: p.rawData,
           },
           {
@@ -107,6 +117,12 @@ export async function GET(
         colorVariant: sr.colorVariant ?? undefined,
         sizeVariant: sr.sizeVariant ?? undefined,
         category: sr.category ?? undefined,
+        cmlNumber: sr.cmlNumber ?? undefined,
+        isStandard: sr.isStandard ?? undefined,
+        complianceType: sr.complianceType ?? undefined,
+        complianceYear: sr.complianceYear ?? undefined,
+        complianceCategory: sr.complianceCategory ?? undefined,
+        originalExtracted: sr.originalExtracted ?? undefined,
         familyKey: sr.familyKey ?? undefined,
         missingFields: sr.missingFields ?? [],
         extractionStatus: sr.extractionStatus,

@@ -426,17 +426,19 @@ export default function SettingsPage() {
               </p>
             </div>
           </div>
-          <ScopePill active label="Single-user workspace" />
+          <ScopePill active label={user?.role === "super_admin" ? "Session: SUPER_ADMIN" : "Read-only / Employee"} />
         </div>
         <div className="mt-4 flex items-start gap-2.5 text-xs text-[#666666]">
           <Sliders className="mt-0.5 h-4 w-4 text-[#929292]" />
           <p>
-            The login screen has been removed for now. Requests resolve to the active workspace
-            owner, whose identity is recorded on every review decision, report and audit event —
-            actions are never anonymous. Password hashing (scrypt) and hashed server-side sessions
-            remain implemented in the backend; set <code>AUTH_REQUIRED=1</code> and restore the
-            <code> /login</code> route to enforce sign-in again. Corporate SSO is still an
-            integration task.
+            Server-side scrypt password hashing and hashed HTTP-only session cookies are active.
+            Production builds (<code>NODE_ENV=production</code> or <code>AUTH_REQUIRED=1</code>)
+            strictly reject unauthenticated requests with <code>401</code>; non-production single-user
+            fallback never grants <code>super_admin</code> permissions. Use{" "}
+            <a href="/login" className="font-medium text-[#171717] underline">
+              /login
+            </a>{" "}
+            to sign in as an administrator or switch accounts.
           </p>
         </div>
       </section>

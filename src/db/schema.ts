@@ -129,6 +129,12 @@ export const stickerReferences = pgTable(
     colorVariant: text("color_variant"),
     sizeVariant: text("size_variant"),
     category: text("category"),
+    cmlNumber: text("cml_number"),
+    isStandard: text("is_standard"),
+    complianceType: text("compliance_type"),
+    complianceYear: text("compliance_year"),
+    complianceCategory: text("compliance_category"),
+    originalExtracted: jsonb("original_extracted").$type<Record<string, string | number | null>>(),
     missingFields: jsonb("missing_fields").$type<string[]>().notNull().default([]),
     extractionStatus: extractionStatusEnum("extraction_status")
       .notNull()
@@ -405,12 +411,20 @@ export const masterProducts = pgTable(
     enabled: boolean("enabled"),
     type: text("type"),
     catalogCategory: text("catalog_category"),
+    cmlNumber: text("cml_number"),
+    isStandard: text("is_standard"),
+    complianceType: text("compliance_type"),
+    complianceYear: text("compliance_year"),
+    complianceCategory: text("compliance_category"),
+    manualEditedFields: jsonb("manual_edited_fields").$type<string[]>().notNull().default([]),
     rawData: jsonb("raw_data").$type<Record<string, string>>().notNull().default({}),
     isValid: boolean("is_valid").notNull().default(true),
     validationIssues: jsonb("validation_issues").$type<string[]>().notNull().default([]),
     importedFromBatchId: uuid("imported_from_batch_id").references(() => csvBatches.id, {
       onDelete: "set null",
     }),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -442,6 +456,26 @@ export const customStickerTemplates = pgTable(
   ]
 );
 
+/* -------------------------------------------------- attribute edit history */
+export const attributeEditHistory = pgTable(
+  "attribute_edit_history",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    entityType: text("entity_type").notNull(), // "master_product" | "sticker_reference"
+    entityKey: text("entity_key").notNull(), // productCode or stickerReference.id
+    fieldName: text("field_name").notNull(),
+    oldValue: text("old_value"),
+    newValue: text("new_value"),
+    source: text("source").notNull().default("manual_edit"), // "manual_edit" | "csv_import" | "csv_reimport_skipped" | "docx_extract"
+    editedBy: uuid("edited_by").references(() => users.id, { onDelete: "set null" }),
+    editedByName: text("edited_by_name").notNull(),
+    editedAt: timestamp("edited_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("attribute_edit_history_entity_idx").on(t.entityType, t.entityKey, t.editedAt),
+  ]
+);
+
 export type UserRow = typeof users.$inferSelect;
 export type StickerDocumentRow = typeof stickerDocuments.$inferSelect;
 export type StickerReferenceRow = typeof stickerReferences.$inferSelect;
@@ -453,3 +487,4 @@ export type AuditEventRow = typeof auditEvents.$inferSelect;
 export type ReportRow = typeof reports.$inferSelect;
 export type MasterProductRow = typeof masterProducts.$inferSelect;
 export type CustomStickerTemplateRow = typeof customStickerTemplates.$inferSelect;
+export type AttributeEditHistoryRow = typeof attributeEditHistory.$inferSelect;

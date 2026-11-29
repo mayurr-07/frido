@@ -7,6 +7,8 @@ import {
   Bell,
   CheckCircle2,
   FileUp,
+  LogIn,
+  LogOut,
   Menu,
   Search,
   Settings,
@@ -59,7 +61,8 @@ const ROUTE_BREADCRUMBS: Record<string, BreadcrumbItem[]> = {
 export function AppTopbar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { activities, preferences, activeBatch, triggerReplayIntro, user, authMode } = useFridoStore();
+  const { activities, preferences, activeBatch, triggerReplayIntro, user, authMode, signOut } =
+    useFridoStore();
   const [notifOpen, setNotifOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState("");
@@ -251,10 +254,32 @@ export function AppTopbar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) 
                   <Sparkles className="h-3.5 w-3.5 text-[#D99A16]" />
                   Replay Brand Intro
                 </button>
+                {authMode === "session" ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      void signOut();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#B93838] hover:bg-[#FDECEC]"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Sign out
+                  </button>
+                ) : (
+                  <Link
+                    href="/login"
+                    onClick={() => setAccountOpen(false)}
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-[#171717] hover:bg-[#F5F5F2]"
+                  >
+                    <LogIn className="h-3.5 w-3.5 text-[#666666]" />
+                    Sign in / Switch account
+                  </Link>
+                )}
                 <div className="mt-1 border-t border-[#EAEAE7] px-2.5 pt-2 pb-1">
                   <p className="text-[10.5px] leading-relaxed text-[#929292]">
                     {authMode === "single_user"
-                      ? "Single-user workspace — actions are attributed to this account."
+                      ? "Dev read-only fallback — sign in as super_admin to edit compliance attributes."
                       : "Signed in with a secure server session."}
                   </p>
                 </div>

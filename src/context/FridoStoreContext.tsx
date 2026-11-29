@@ -49,6 +49,7 @@ interface MatchAggregations {
 interface FridoStoreContextValue {
   ready: boolean;
   error: string | null;
+  authRequired: boolean;
   user: SessionProfile | null;
   engineVersion: string;
   stickers: StickerReference[];
@@ -74,6 +75,7 @@ interface FridoStoreContextValue {
   matchQuery: string;
 
   refresh: () => Promise<void>;
+  signOut: () => Promise<void>;
   setActiveBatchId: (batchId: string) => void;
   fetchMatchPage: (batchUuid: string, options: { page: number; pageSize: number; status?: string; q?: string }) => Promise<void>;
   uploadCsvFile: (file: File) => Promise<{ batchCode: string }>;
@@ -116,7 +118,11 @@ async function callApi<T>(path: string, init?: RequestInit): Promise<T> {
     | (T & { error?: string })
     | null;
   if (!response.ok) {
-    throw new Error(payload?.error ?? `Request failed (${response.status})`);
+    const err = new Error(payload?.error ?? `Request failed (${response.status})`) as Error & {
+      status?: number;
+    };
+    err.status = response.status;
+    throw err;
   }
   return payload as T;
 }
@@ -125,6 +131,7 @@ export function FridoStoreProvider({ children }: { children: React.ReactNode }) 
   const [data, setData] = useState<BootstrapPayload | null>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
   const [activeBatchId, setActiveBatchId] = useState<string>("");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [introReplayNonce, setIntroReplayNonce] = useState(0);
@@ -157,16 +164,39 @@ export function FridoStoreProvider({ children }: { children: React.ReactNode }) 
       const payload = await callApi<BootstrapPayload>("/api/bootstrap");
       setData(payload);
       setError(null);
+      setAuthRequired(false);
       setActiveBatchId((current) => {
         if (current && payload.batches.some((batch) => batch.id === current)) return current;
         return payload.batches[0]?.id ?? "";
       });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to load workspace data");
+      const status =
+        typeof cause === "object" && cause !== null && "status" in cause
+          ? (cause as { status?: number }).status
+          : undefined;
+      if (status === 401) {
+        setAuthRequired(true);
+        setError(null);
+      } else {
+        setError(cause instanceof Error ? cause.message : "Unable to load workspace data");
+      }
     } finally {
       setReady(true);
     }
   }, []);
+
+  const signOut = useCallback(async () => {
+    try {
+      await callApi("/api/auth/logout", { method: "POST" });
+      await refresh();
+    } catch (cause) {
+      pushToast({
+        title: "Sign out failed",
+        description: cause instanceof Error ? cause.message : "Request failed",
+        variant: "danger",
+      });
+    }
+  }, [pushToast, refresh]);
 
   const fetchMatchPage = useCallback(
     async (batchUuid: string, options: { page: number; pageSize: number; status?: string; q?: string }) => {
@@ -229,7 +259,7 @@ export function FridoStoreProvider({ children }: { children: React.ReactNode }) 
       // eslint-disable-next-line react-hooks/set-state-in-effect
       void fetchMatchPage(batchUuid, { page: 1, pageSize: 20 });
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBatchId, batches]);
 
   const preferences = useMemo<UserPreferences>(() => {
@@ -418,6 +448,7 @@ export function FridoStoreProvider({ children }: { children: React.ReactNode }) 
   const value: FridoStoreContextValue = {
     ready,
     error,
+    authRequired,
     user: data?.user ?? null,
     engineVersion: data?.engineVersion ?? "",
     stickers,
@@ -441,6 +472,7 @@ export function FridoStoreProvider({ children }: { children: React.ReactNode }) 
     matchStatusFilter,
     matchQuery,
     refresh,
+    signOut,
     setActiveBatchId,
     fetchMatchPage,
     uploadCsvFile,

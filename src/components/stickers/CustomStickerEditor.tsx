@@ -13,26 +13,32 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   Loader2,
   Package,
   Plus,
+  Printer,
   Save,
   Search,
   Trash2,
   Type,
   X,
 } from "lucide-react";
+import { PrintPortal } from "@/components/shared/PrintPortal";
+import { usePrintTrigger } from "@/lib/usePrintTrigger";
 import {
   getMasterSourceOptions,
   MASTER_SOURCE_ATTRIBUTES,
   parsePositiveMrp,
+  reorderTemplateField,
   resolveTemplateFieldDisplay,
   type BoundMasterProduct,
   type CustomTemplateField,
 } from "@/lib/customSticker";
 
-export type TemplateField = CustomTemplateField;
+export type TemplateField = CustomTemplateField & { order?: number };
 
 export interface TemplateLayout {
   widthMm: number;
@@ -65,16 +71,20 @@ interface Props {
 }
 
 export function CustomStickerEditor({ initial, onSaved, onCancel }: Props) {
+  const triggerPrint = usePrintTrigger();
   const [name, setName] = useState(initial?.name ?? "New Template");
   const [layout, setLayout] = useState<TemplateLayout>(initial?.layoutConfig ?? DEFAULT_LAYOUT);
   const [fields, setFields] = useState<TemplateField[]>(() => {
     const cfg = initial?.fieldConfig ?? {};
-    return Object.entries(cfg).map(([fieldKey, v]) => ({
-      fieldKey,
-      sourceType: v.sourceType ?? "master",
-      sourceKey: v.sourceKey ?? fieldKey,
-      ...v,
-    }));
+    return Object.entries(cfg)
+      .map(([fieldKey, v], idx) => ({
+        fieldKey,
+        sourceType: v.sourceType ?? "master",
+        sourceKey: v.sourceKey ?? fieldKey,
+        order: typeof (v as TemplateField).order === "number" ? (v as TemplateField).order : idx,
+        ...v,
+      }))
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -137,6 +147,8 @@ export function CustomStickerEditor({ initial, onSaved, onCancel }: Props) {
           sourceType: isDefaultStatic ? "static" : "master",
           sourceKey: key,
           staticText: "",
+          visible: true,
+          required: false,
           x: 6,
           y: Math.min(85, 8 + prev.length * 14),
           fontSize: 10,
@@ -158,6 +170,8 @@ export function CustomStickerEditor({ initial, onSaved, onCancel }: Props) {
         label: "Custom Text",
         sourceType: "static",
         staticText: "MRP (Incl. of all taxes)",
+        visible: true,
+        required: false,
         x: 6,
         y: Math.min(85, 8 + prev.length * 14),
         fontSize: 10,
@@ -177,6 +191,10 @@ export function CustomStickerEditor({ initial, onSaved, onCancel }: Props) {
     setSelectedField(null);
   }, []);
 
+  const moveField = useCallback((key: string, direction: "up" | "down") => {
+    setFields((prev) => reorderTemplateField(prev, key, direction) as TemplateField[]);
+  }, []);
+
   const handleSave = useCallback(async () => {
     if (!name.trim()) {
       setError("Template name is required.");
@@ -186,10 +204,10 @@ export function CustomStickerEditor({ initial, onSaved, onCancel }: Props) {
     setError(null);
 
     const fieldConfig: Record<string, Omit<TemplateField, "fieldKey">> = {};
-    for (const f of fields) {
+    fields.forEach((f, idx) => {
       const { fieldKey, ...rest } = f;
-      fieldConfig[fieldKey] = rest;
-    }
+      fieldConfig[fieldKey] = { ...rest, order: idx };
+    });
 
     const body: Omit<CustomStickerTemplate, "id"> = {
       name: name.trim(),
@@ -382,6 +400,51 @@ export function CustomStickerEditor({ initial, onSaved, onCancel }: Props) {
               );
             })}
           </div>
+
+          {fields.length > 0 && (
+            <div className="mt-3 space-y-1.5">
+              <p className="text-xs font-semibold text-[#444]">Field Order ({fields.length})</p>
+              <div className="max-h-48 overflow-y-auto space-y-1 rounded-xl border border-[#EAEAE7] p-2">
+                {fields.map((f, idx) => (
+                  <div
+                    key={f.fieldKey}
+                    className={[
+                      "flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs",
+                      selectedField === f.fieldKey ? "bg-[#FEF9EC]" : "bg-[#FAFAF8]",
+                    ].join(" ")}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSelectedField(f.fieldKey)}
+                      className="min-w-0 flex-1 truncate text-left font-medium text-[#171717]"
+                    >
+                      {idx + 1}. {f.label}
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => moveField(f.fieldKey, "up")}
+                        aria-label={`Move ${f.label} up`}
+                        className="rounded border border-[#DCDCD7] bg-white p-1 text-[#555] hover:bg-[#F5F5F2] disabled:opacity-30"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === fields.length - 1}
+                        onClick={() => moveField(f.fieldKey, "down")}
+                        aria-label={`Move ${f.label} down`}
+                        className="rounded border border-[#DCDCD7] bg-white p-1 text-[#555] hover:bg-[#F5F5F2] disabled:opacity-30"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Live preview */}
@@ -396,42 +459,44 @@ export function CustomStickerEditor({ initial, onSaved, onCancel }: Props) {
               height: layout.heightMm * previewScale,
             }}
           >
-            {fields.map((f) => {
-              const display = resolveTemplateFieldDisplay(f, boundProduct);
-              return (
-                <div
-                  key={f.fieldKey}
-                  onClick={() => setSelectedField(f.fieldKey)}
-                  title={display.missingReason}
-                  className={[
-                    "absolute cursor-pointer select-none rounded px-1 transition-colors",
-                    display.isMissing
-                      ? "border border-[#F3DFAB] bg-[#FEF9EC] text-[#926200]"
-                      : display.isUnbound
-                      ? "text-[#666666] italic"
-                      : "text-[#171717]",
-                    selectedField === f.fieldKey
-                      ? "ring-2 ring-[#FCD10C]"
-                      : "hover:bg-[#F5F5F2]",
-                  ].join(" ")}
-                  style={{
-                    left: `${f.x}%`,
-                    top: `${f.y}%`,
-                    fontSize: f.fontSize * previewScale * 0.36,
-                    fontWeight:
-                      f.fontWeight === "bold"
-                        ? 700
-                        : f.fontWeight === "semibold"
-                        ? 600
-                        : 400,
-                    textAlign: f.align,
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {display.text}
-                </div>
-              );
-            })}
+            {fields
+              .filter((f) => f.visible !== false)
+              .map((f) => {
+                const display = resolveTemplateFieldDisplay(f, boundProduct);
+                return (
+                  <div
+                    key={f.fieldKey}
+                    onClick={() => setSelectedField(f.fieldKey)}
+                    title={display.missingReason}
+                    className={[
+                      "absolute cursor-pointer select-none rounded px-1 transition-colors",
+                      display.isMissing
+                        ? "border border-[#F3DFAB] bg-[#FEF9EC] text-[#926200]"
+                        : display.isUnbound
+                        ? "text-[#666666] italic"
+                        : "text-[#171717]",
+                      selectedField === f.fieldKey
+                        ? "ring-2 ring-[#FCD10C]"
+                        : "hover:bg-[#F5F5F2]",
+                    ].join(" ")}
+                    style={{
+                      left: `${f.x}%`,
+                      top: `${f.y}%`,
+                      fontSize: f.fontSize * previewScale * 0.36,
+                      fontWeight:
+                        f.fontWeight === "bold"
+                          ? 700
+                          : f.fontWeight === "semibold"
+                          ? 600
+                          : 400,
+                      textAlign: f.align,
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {display.text}
+                  </div>
+                );
+              })}
           </div>
           <p className="text-[10px] text-[#AAAAAA]">
             {layout.widthMm}mm × {layout.heightMm}mm · Click a field to configure its source & position
@@ -596,6 +661,27 @@ export function CustomStickerEditor({ initial, onSaved, onCancel }: Props) {
                 </div>
               </div>
 
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <label className="flex items-center gap-1.5 text-[11px] font-medium text-[#171717]">
+                  <input
+                    type="checkbox"
+                    checked={sel.visible !== false}
+                    onChange={(e) => updateField(sel.fieldKey, { visible: e.target.checked })}
+                    className="h-3.5 w-3.5 rounded border-[#DCDCD7]"
+                  />
+                  Visible on sticker
+                </label>
+                <label className="flex items-center gap-1.5 text-[11px] font-medium text-[#171717]">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(sel.required)}
+                    onChange={(e) => updateField(sel.fieldKey, { required: e.target.checked })}
+                    className="h-3.5 w-3.5 rounded border-[#DCDCD7]"
+                  />
+                  Required field
+                </label>
+              </div>
+
               <button
                 type="button"
                 onClick={() => removeField(sel.fieldKey)}
@@ -621,7 +707,15 @@ export function CustomStickerEditor({ initial, onSaved, onCancel }: Props) {
       )}
 
       {/* Actions */}
-      <div className="flex items-center justify-end gap-2.5">
+      <div className="flex flex-wrap items-center justify-end gap-2.5">
+        <button
+          type="button"
+          onClick={triggerPrint}
+          className="inline-flex items-center gap-1.5 rounded-[9px] border border-[#DCDCD7] bg-white px-4 py-2.5 text-sm font-medium text-[#171717] hover:bg-[#F5F5F2]"
+        >
+          <Printer className="h-4 w-4" />
+          Print Sticker
+        </button>
         {onCancel && (
           <button
             type="button"
@@ -641,6 +735,43 @@ export function CustomStickerEditor({ initial, onSaved, onCancel }: Props) {
           {initial?.id ? "Save Changes" : "Create Template"}
         </button>
       </div>
+
+      <PrintPortal>
+        <div
+          className="sticker-print-card relative overflow-hidden rounded-lg border border-[#171717] bg-white"
+          style={{
+            width: `${layout.widthMm}mm`,
+            height: `${layout.heightMm}mm`,
+          }}
+        >
+          {fields
+            .filter((f) => f.visible !== false)
+            .map((f) => {
+              const display = resolveTemplateFieldDisplay(f, boundProduct);
+            return (
+              <div
+                key={`print-${f.fieldKey}`}
+                style={{
+                  position: "absolute",
+                  left: `${f.x}%`,
+                  top: `${f.y}%`,
+                  fontSize: `${f.fontSize}pt`,
+                  fontWeight:
+                    f.fontWeight === "bold"
+                      ? 700
+                      : f.fontWeight === "semibold"
+                      ? 600
+                      : 400,
+                  textAlign: f.align,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {display.text}
+              </div>
+            );
+          })}
+        </div>
+      </PrintPortal>
     </div>
   );
 }

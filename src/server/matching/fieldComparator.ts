@@ -16,6 +16,7 @@
  *  - MRP mismatch or conflicted sticker -> conflict
  */
 
+import { normalizeComplianceValue } from "@/lib/compliance";
 import { extractStickerBaseIdentifier, parseDimensions, compareDimensions } from "./engine";
 import {
   mapProductToStickerFields,
@@ -96,6 +97,21 @@ export function getRequiredComparisonKeys(sticker: StickerInput): Set<string> {
   }
   if (sticker.dimensions?.trim() || sticker.extraFields?.dimensions?.trim()) {
     keys.add("dimensions");
+  }
+  if (normalizeComplianceValue(sticker.cmlNumber ?? sticker.extraFields?.cmlNumber)) {
+    keys.add("cmlNumber");
+  }
+  if (normalizeComplianceValue(sticker.isStandard ?? sticker.extraFields?.isStandard)) {
+    keys.add("isStandard");
+  }
+  if (normalizeComplianceValue(sticker.complianceType ?? sticker.extraFields?.complianceType)) {
+    keys.add("complianceType");
+  }
+  if (normalizeComplianceValue(sticker.complianceYear ?? sticker.extraFields?.complianceYear)) {
+    keys.add("complianceYear");
+  }
+  if (normalizeComplianceValue(sticker.complianceCategory ?? sticker.extraFields?.complianceCategory)) {
+    keys.add("complianceCategory");
   }
 
   return keys;
@@ -269,6 +285,51 @@ function comparePair(
         return { ...base, status: "MATCH", reason: "Product name tokens match closely" };
       }
       return { ...base, status: "MISMATCH", reason: "Product names differ" };
+    }
+
+    case "cmlNumber": {
+      const mNorm = normalizeComplianceValue(mVal);
+      const sNorm = normalizeComplianceValue(sVal);
+      if (!mNorm || !sNorm) {
+        return {
+          ...base,
+          status: !mNorm ? "MISSING_IN_MASTER" : "MISSING_IN_STICKER",
+          reason: !mNorm ? "Missing CML Number in Item Master" : "Missing CML Number on sticker",
+        };
+      }
+      // Preserve leading zeros and exact digit formatting.
+      if (mNorm.toUpperCase() === sNorm.toUpperCase()) {
+        return { ...base, status: "MATCH", reason: "CML Numbers match exactly" };
+      }
+      return {
+        ...base,
+        status: "MISMATCH",
+        reason: `CML Number mismatch: Master "${mNorm}" vs Sticker "${sNorm}"`,
+      };
+    }
+
+    case "isStandard":
+    case "complianceType":
+    case "complianceYear":
+    case "complianceCategory": {
+      const mNorm = normalizeComplianceValue(mVal);
+      const sNorm = normalizeComplianceValue(sVal);
+      if (!mNorm || !sNorm) {
+        return {
+          ...base,
+          status: !mNorm ? "MISSING_IN_MASTER" : "MISSING_IN_STICKER",
+          reason: !mNorm ? `Missing ${pair.label} in Item Master` : `Missing ${pair.label} on sticker`,
+        };
+      }
+      const canonical = (val: string) => val.replace(/\s+/g, " ").trim().toUpperCase();
+      if (canonical(mNorm) === canonical(sNorm)) {
+        return { ...base, status: "MATCH" };
+      }
+      return {
+        ...base,
+        status: "MISMATCH",
+        reason: `${pair.label} mismatch: Master "${mNorm}" vs Sticker "${sNorm}"`,
+      };
     }
 
     case "color":
