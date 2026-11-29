@@ -19,16 +19,20 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
   return (
     <>
       <IntroLoader />
-      <div className="flex min-h-screen bg-[#FAFAF8] text-[#171717]">
+      <div className="flex h-dvh w-full overflow-hidden bg-[#FAFAF8] text-[#171717] print:block print:h-auto print:overflow-visible">
         <AppSidebar
           collapsed={sidebarCollapsed}
           onToggleCollapse={() => setSidebarCollapsed((current) => !current)}
           mobileOpen={mobileNavOpen}
           onCloseMobile={() => setMobileNavOpen(false)}
         />
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="relative z-10 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden print:block print:h-auto print:overflow-visible">
           <AppTopbar onOpenMobileNav={() => setMobileNavOpen(true)} />
-          <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          <div
+            id="workspace-scroll-container"
+            className="min-h-0 flex-1 overflow-y-auto overflow-x-clip print:overflow-visible"
+          >
+            <main className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
             {!ready ? (
               <WorkspaceSkeleton />
             ) : authRequired ? (
@@ -70,7 +74,8 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
             ) : (
               children
             )}
-          </main>
+            </main>
+          </div>
         </div>
       </div>
       <ToastContainer />

@@ -96,7 +96,7 @@ export function AppSidebar({
     const isIconOnly = !isMobileDrawer && collapsed;
 
     return (
-      <div className="flex h-full flex-col bg-white">
+      <div className="flex h-full min-h-0 flex-col bg-white">
         {/* Brand header */}
         <div
           className={cn(
@@ -161,7 +161,7 @@ export function AppSidebar({
         {/* Navigation Groups */}
         <nav
           aria-label="Main navigation"
-          className="flex-1 space-y-6 overflow-y-auto px-3 py-5"
+          className="min-h-0 flex-1 space-y-6 overflow-y-auto px-3 py-5"
         >
           {navGroups.map((group) => (
             <div key={group.title}>
@@ -262,12 +262,13 @@ export function AppSidebar({
     <>
       {/* Desktop sidebar */}
       <aside
+        aria-label="Primary sidebar"
         className={cn(
-          "relative hidden shrink-0 border-r border-[#EAEAE7] bg-white transition-[width] duration-200 lg:block",
+          "relative z-30 hidden h-dvh shrink-0 flex-col border-r border-[#EAEAE7] bg-white transition-[width] duration-200 lg:flex",
           collapsed ? "w-[74px]" : "w-[252px]"
         )}
       >
-        <div className="sticky top-0 h-screen">{renderSidebarInner(false)}</div>
+        {renderSidebarInner(false)}
       </aside>
 
       {/* Mobile / Tablet drawer */}
