@@ -15,6 +15,9 @@ import {
   Loader2,
   Pencil,
   Plus,
+  Printer,
+  ShieldCheck,
+  Sparkles,
   Trash2,
   UploadCloud,
   X,
@@ -29,7 +32,10 @@ import { Pagination } from "@/components/shared/Pagination";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { StickerDetailDrawer } from "@/components/stickers/StickerDetailDrawer";
 import { StickerPreviewModal } from "@/components/stickers/StickerPreviewModal";
+import { StickerPrintModal, type PrintStickerItem } from "@/components/stickers/StickerPrintModal";
+import { SpecialCmlImportModal } from "@/components/stickers/SpecialCmlImportModal";
 import { CustomStickerEditor, type TemplateField } from "@/components/stickers/CustomStickerEditor";
+import { VENDOR_CML_ENTRIES } from "@/lib/vendorCml";
 import { formatCurrency, formatShortDate } from "@/lib/utils";
 
 interface CustomTemplate {
@@ -43,14 +49,21 @@ interface CustomTemplate {
 }
 
 export default function StickerLibraryPage() {
-  const { stickers, user, uploadStickerDocument, pushToast } = useFridoStore();
+  const { stickers, vendors, user, uploadStickerDocument, pushToast } = useFridoStore();
 
   const [query, setQuery] = useState("");
   const [productFilter, setProductFilter] = useState("all");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [manufacturerFilter, setManufacturerFilter] = useState("all");
+  const [sizeFilter, setSizeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState<"all" | ExtractionStatus>("all");
   const [pageIndex, setPageIndex] = useState(0);
   const [pageSize, setPageSize] = useState(10);
   const [selectedStickerId, setSelectedStickerId] = useState<string | null>(null);
+  const [selectedPrintIds, setSelectedPrintIds] = useState<Record<string, boolean>>({});
+  const [printItems, setPrintItems] = useState<PrintStickerItem[] | null>(null);
+  const [specialImportOpen, setSpecialImportOpen] = useState(false);
+  const [vendorRegistryOpen, setVendorRegistryOpen] = useState(false);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -149,15 +162,48 @@ export default function StickerLibraryPage() {
       if (s.stickerIdentifier.includes("-INS-")) categories.add("Insoles & Footwear");
       else if (s.stickerIdentifier.includes("-SIT-")) categories.add("Seat & Lumbar Cushions");
       else if (s.stickerIdentifier.includes("-SLP-")) categories.add("Sleep & Pillows");
+      else if (s.complianceCategory?.toLowerCase().includes("slipper") || s.stickerIdentifier.includes("CCASS"))
+        categories.add("Slippers & Footwear");
       else categories.add("Posture & Mobility");
     });
     return Array.from(categories);
   }, [stickers]);
 
+  const complianceCategories = useMemo(
+    () =>
+      Array.from(
+        new Set(stickers.map((s) => s.complianceCategory).filter((v): v is string => Boolean(v)))
+      ).sort(),
+    [stickers]
+  );
+
+  const manufacturers = useMemo(
+    () =>
+      Array.from(
+        new Set(stickers.map((s) => s.manufacturerName).filter((v): v is string => Boolean(v)))
+      ).sort(),
+    [stickers]
+  );
+
+  const sizeOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          stickers
+            .map((s) => s.sizeVariant ?? s.dimensions)
+            .filter((v): v is string => Boolean(v))
+        )
+      ),
+    [stickers]
+  );
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return stickers.filter((s) => {
       if (statusFilter !== "all" && s.extractionStatus !== statusFilter) return false;
+      if (categoryFilter !== "all" && (s.complianceCategory ?? "") !== categoryFilter) return false;
+      if (manufacturerFilter !== "all" && (s.manufacturerName ?? "") !== manufacturerFilter) return false;
+      if (sizeFilter !== "all" && (s.sizeVariant ?? s.dimensions ?? "") !== sizeFilter) return false;
       if (productFilter !== "all") {
         const family = s.stickerIdentifier.includes("-INS-")
           ? "Insoles & Footwear"
@@ -165,19 +211,31 @@ export default function StickerLibraryPage() {
             ? "Seat & Lumbar Cushions"
             : s.stickerIdentifier.includes("-SLP-")
               ? "Sleep & Pillows"
-              : "Posture & Mobility";
+              : s.complianceCategory?.toLowerCase().includes("slipper") || s.stickerIdentifier.includes("CCASS")
+                ? "Slippers & Footwear"
+                : "Posture & Mobility";
         if (family !== productFilter) return false;
       }
       if (q) {
         const match =
           s.documentName.toLowerCase().includes(q) ||
           s.stickerIdentifier.toLowerCase().includes(q) ||
-          s.productName.toLowerCase().includes(q);
+          s.productName.toLowerCase().includes(q) ||
+          (s.cmlNumber ?? "").toLowerCase().includes(q) ||
+          (s.manufacturerName ?? "").toLowerCase().includes(q) ||
+          (s.complianceCategory ?? "").toLowerCase().includes(q) ||
+          (s.sizeVariant ?? "").toLowerCase().includes(q) ||
+          (s.dimensions ?? "").toLowerCase().includes(q);
         if (!match) return false;
       }
       return true;
     });
-  }, [stickers, query, productFilter, statusFilter]);
+  }, [stickers, query, productFilter, categoryFilter, manufacturerFilter, sizeFilter, statusFilter]);
+
+  const selectedStickersList = useMemo(
+    () => filtered.filter((s) => selectedPrintIds[s.id]),
+    [filtered, selectedPrintIds]
+  );
 
   const paged = useMemo(() => {
     const start = pageIndex * pageSize;
@@ -200,7 +258,15 @@ export default function StickerLibraryPage() {
         title="Sticker Library"
         subtitle="Manage and inspect the permanent Frido product sticker references, and create your own custom sticker templates."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSpecialImportOpen(true)}
+              className="inline-flex items-center gap-2 rounded-[9px] bg-[#171717] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#080808]"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#FCD10C]" />
+              Special CML &amp; DOCX Import
+            </button>
             <button
               type="button"
               onClick={() => { setCreateEditorOpen(true); setEditingTemplate(null); }}
@@ -286,8 +352,8 @@ export default function StickerLibraryPage() {
                 setQuery(val);
                 setPageIndex(0);
               }}
-              placeholder="Search filename, identifier, or product name..."
-              className="w-full sm:w-72"
+              placeholder="Search CML no., manufacturer, product, category, size, ID..."
+              className="w-full sm:w-80"
               ariaLabel="Search sticker library"
             />
             <select
@@ -306,6 +372,60 @@ export default function StickerLibraryPage() {
                 </option>
               ))}
             </select>
+            {complianceCategories.length > 0 && (
+              <select
+                aria-label="Filter by compliance category"
+                value={categoryFilter}
+                onChange={(e) => {
+                  setCategoryFilter(e.target.value);
+                  setPageIndex(0);
+                }}
+                className="h-9 rounded-[9px] border border-[#EAEAE7] bg-white px-3 text-xs font-medium text-[#171717] focus:border-[#171717] focus:outline-none"
+              >
+                <option value="all">All Categories</option>
+                {complianceCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            )}
+            {manufacturers.length > 0 && (
+              <select
+                aria-label="Filter by manufacturer"
+                value={manufacturerFilter}
+                onChange={(e) => {
+                  setManufacturerFilter(e.target.value);
+                  setPageIndex(0);
+                }}
+                className="h-9 rounded-[9px] border border-[#EAEAE7] bg-white px-3 text-xs font-medium text-[#171717] focus:border-[#171717] focus:outline-none"
+              >
+                <option value="all">All Manufacturers</option>
+                {manufacturers.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            )}
+            {sizeOptions.length > 0 && (
+              <select
+                aria-label="Filter by size"
+                value={sizeFilter}
+                onChange={(e) => {
+                  setSizeFilter(e.target.value);
+                  setPageIndex(0);
+                }}
+                className="h-9 rounded-[9px] border border-[#EAEAE7] bg-white px-3 text-xs font-medium text-[#171717] focus:border-[#171717] focus:outline-none"
+              >
+                <option value="all">All Sizes</option>
+                {sizeOptions.map((sz) => (
+                  <option key={sz} value={sz}>
+                    {sz}
+                  </option>
+                ))}
+              </select>
+            )}
             <select
               aria-label="Filter by extraction status"
               value={statusFilter}
@@ -321,7 +441,41 @@ export default function StickerLibraryPage() {
               <option value="conflicted">Conflicted</option>
             </select>
           </div>
-          <div className="flex items-center gap-2 text-xs text-[#666666]">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#666666]">
+            {selectedStickersList.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setPrintItems(
+                    selectedStickersList.map((s) => ({
+                      sticker: s,
+                      copies: s.defaultPrintCopies ?? 2,
+                    }))
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-[9px] bg-[#171717] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#080808]"
+              >
+                <Printer className="h-3.5 w-3.5 text-[#FCD10C]" />
+                Print Selected ({selectedStickersList.length})
+              </button>
+            )}
+            {filtered.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setPrintItems(
+                    filtered.map((s) => ({
+                      sticker: s,
+                      copies: s.defaultPrintCopies ?? 2,
+                    }))
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-[9px] border border-[#DCDCD7] bg-white px-3 py-1.5 text-xs font-semibold text-[#171717] hover:bg-[#F5F5F2]"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Print All Filtered ({filtered.length})
+              </button>
+            )}
             <span className="tabular-nums">{filtered.length} document(s)</span>
             <span className="rounded-full border border-[#F3DFAB] bg-[#FFF6DF] px-2 py-0.5 text-[11px] font-medium text-[#9C6908]">
               {stickers.filter((sticker) => sticker.extractionStatus === "conflicted").length} conflicted
@@ -356,11 +510,27 @@ export default function StickerLibraryPage() {
               <table className="w-full border-collapse text-left text-[13px]">
                 <thead className="border-b border-[#EAEAE7] bg-[#FAFAF8] text-xs text-[#666666]">
                   <tr>
+                    <th className="w-10 px-4 py-3">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all stickers on page"
+                        checked={paged.length > 0 && paged.every((d) => selectedPrintIds[d.id])}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setSelectedPrintIds((prev) => {
+                            const next = { ...prev };
+                            for (const row of paged) next[row.id] = checked;
+                            return next;
+                          });
+                        }}
+                        className="h-3.5 w-3.5 accent-[#171717]"
+                      />
+                    </th>
                     <th className="px-4 py-3 font-semibold">Document Name</th>
                     <th className="px-4 py-3 font-semibold">Sticker Identifier</th>
-                    <th className="px-4 py-3 font-semibold">Product Name</th>
+                    <th className="px-4 py-3 font-semibold">Product Name &amp; Variant</th>
+                    <th className="px-4 py-3 font-semibold">CML / Manufacturer</th>
                     <th className="px-4 py-3 font-semibold">Extraction Status</th>
-                    <th className="px-4 py-3 font-semibold">Last Updated</th>
                     <th className="px-4 py-3 font-semibold text-right">Actions</th>
                   </tr>
                 </thead>
@@ -371,7 +541,21 @@ export default function StickerLibraryPage() {
                       onClick={() => setSelectedStickerId(doc.id)}
                       className="cursor-pointer transition-colors hover:bg-[#FAFAF8]"
                     >
-                      <td className="max-w-[260px] px-4 py-3">
+                      <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${doc.stickerIdentifier}`}
+                          checked={Boolean(selectedPrintIds[doc.id])}
+                          onChange={(e) =>
+                            setSelectedPrintIds((prev) => ({
+                              ...prev,
+                              [doc.id]: e.target.checked,
+                            }))
+                          }
+                          className="h-3.5 w-3.5 accent-[#171717]"
+                        />
+                      </td>
+                      <td className="max-w-[230px] px-4 py-3">
                         <p className="truncate font-mono text-xs text-[#171717]">{doc.documentName}</p>
                         <span
                           className={`mt-1 inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${doc.documentSource === "seed_demo"
@@ -380,6 +564,7 @@ export default function StickerLibraryPage() {
                             }`}
                         >
                           {doc.documentSource === "seed_demo" ? "Demonstration reference" : "Uploaded DOCX"}
+                          {doc.sourcePage !== undefined ? ` · p.${doc.sourcePage}` : ""}
                           {doc.missingFields.length > 0 ? ` · ${doc.missingFields.length} missing` : ""}
                         </span>
                       </td>
@@ -392,14 +577,20 @@ export default function StickerLibraryPage() {
                         </p>
                         <p className="mt-0.5 text-[11px] text-[#666666] tabular-nums">
                           {doc.mrp !== undefined ? formatCurrency(doc.mrp) : "MRP missing"}
-                          {doc.netQuantity ? ` · ${doc.netQuantity}` : ""}
+                          {doc.sizeVariant ? ` · ${doc.sizeVariant}` : ""}
+                          {doc.colorVariant ? ` · ${doc.colorVariant}` : ""}
+                        </p>
+                      </td>
+                      <td className="max-w-[180px] px-4 py-3 text-xs">
+                        <p className="truncate font-mono text-[#171717]">
+                          {doc.cmlNumber ?? <span className="text-[#929292]">No CML</span>}
+                        </p>
+                        <p className="mt-0.5 truncate text-[11px] text-[#666666]">
+                          {doc.manufacturerName ?? doc.complianceCategory ?? formatShortDate(doc.lastUpdated)}
                         </p>
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <ExtractionStatusBadge status={doc.extractionStatus} />
-                      </td>
-                      <td className="px-4 py-3 text-xs text-[#666666] whitespace-nowrap">
-                        {formatShortDate(doc.lastUpdated)}
                       </td>
                       <td
                         className="px-4 py-3 text-right whitespace-nowrap"
@@ -407,6 +598,19 @@ export default function StickerLibraryPage() {
                       >
                         <div className="inline-flex items-center gap-1.5">
                           <StickerPreviewModal sticker={doc} />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPrintItems([
+                                { sticker: doc, copies: doc.defaultPrintCopies ?? 2 },
+                              ])
+                            }
+                            aria-label={`Print ${doc.stickerIdentifier}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#EAEAE7] bg-white px-2.5 py-1 text-xs font-medium text-[#171717] hover:border-[#171717] hover:bg-[#F5F5F2]"
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            Print
+                          </button>
                           <button
                             type="button"
                             onClick={() => setSelectedStickerId(doc.id)}
@@ -592,6 +796,83 @@ export default function StickerLibraryPage() {
           </div>
         </>
       )}
+
+      {/* Vendor / CML Registry Section */}
+      <div className="rounded-2xl border border-[#EAEAE7] bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAEAE7] px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-[#16834A]" />
+            <div>
+              <h2 className="text-sm font-semibold text-[#171717]">
+                Verified Vendor / CML Certification Table ({(vendors.length > 0 ? vendors : VENDOR_CML_ENTRIES).length} Entries)
+              </h2>
+              <p className="text-xs text-[#666666]">
+                Preserved S.R No 1–14 order · Shufab Unit-1 &amp; Unit-2 separate · Ayush preserves explicit NA
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setVendorRegistryOpen((o) => !o)}
+            className="rounded-lg border border-[#DCDCD7] bg-white px-3 py-1.5 text-xs font-medium text-[#171717] hover:bg-[#F5F5F2]"
+          >
+            {vendorRegistryOpen ? "Hide Vendor Table" : "View Vendor CML Table"}
+          </button>
+        </div>
+
+        {vendorRegistryOpen && (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="border-b border-[#EAEAE7] bg-[#FAFAF8] text-[#666666]">
+                <tr>
+                  <th className="px-4 py-2.5 font-semibold">S.R No</th>
+                  <th className="px-4 py-2.5 font-semibold">Vendor Name</th>
+                  <th className="px-4 py-2.5 font-semibold">CML No.</th>
+                  <th className="px-4 py-2.5 font-semibold">Type</th>
+                  <th className="px-4 py-2.5 font-semibold">IS</th>
+                  <th className="px-4 py-2.5 font-semibold">Year</th>
+                  <th className="px-4 py-2.5 font-semibold">Category</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EAEAE7]">
+                {(vendors.length > 0 ? vendors : VENDOR_CML_ENTRIES).map((v) => (
+                  <tr key={`${v.serialNo}-${v.vendorName}`} className="hover:bg-[#FAFAF8]">
+                    <td className="px-4 py-2 font-mono font-semibold text-[#171717]">{v.serialNo}</td>
+                    <td className="px-4 py-2 font-medium text-[#171717]">{v.vendorName}</td>
+                    <td className="px-4 py-2 font-mono text-[#171717]">{v.cmlNumber ?? "—"}</td>
+                    <td className="px-4 py-2 text-[#525252]">{v.complianceType ?? "—"}</td>
+                    <td className="px-4 py-2 font-mono text-[#525252]">{v.isStandard ?? "—"}</td>
+                    <td className="px-4 py-2 text-[#525252] tabular-nums">{v.complianceYear ?? "—"}</td>
+                    <td className="px-4 py-2 text-[#525252]">{v.complianceCategory ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Special CML & Multi-Variant Import Modal */}
+      <SpecialCmlImportModal
+        open={specialImportOpen}
+        onClose={() => setSpecialImportOpen(false)}
+        onImportedPrintAll={(importedStickers) => {
+          setPrintItems(
+            importedStickers.map((s) => ({
+              sticker: s,
+              copies: s.defaultPrintCopies ?? 2,
+            }))
+          );
+        }}
+      />
+
+      {/* Multi-Sticker & Bulk Copy Print Modal */}
+      <StickerPrintModal
+        open={Boolean(printItems)}
+        onClose={() => setPrintItems(null)}
+        items={printItems ?? []}
+        title={`Print ${printItems?.length ?? 0} Sticker Variant(s)`}
+      />
 
       {/* Future Admin Import Modal */}
       {adminModalOpen && (

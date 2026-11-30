@@ -18,6 +18,7 @@ import type {
   SessionProfile,
   StickerReference,
   UserPreferences,
+  VendorCmlRecord,
 } from "@/types/frido";
 
 export interface ToastItem {
@@ -30,6 +31,7 @@ export interface ToastItem {
 interface BootstrapPayload {
   user: SessionProfile;
   stickers: StickerReference[];
+  vendors?: VendorCmlRecord[];
   batches: ItemMasterBatch[];
   matches: MatchResult[];
   pendingReviewMatches?: MatchResult[];
@@ -56,6 +58,7 @@ interface FridoStoreContextValue {
   user: SessionProfile | null;
   engineVersion: string;
   stickers: StickerReference[];
+  vendors: VendorCmlRecord[];
   batches: ItemMasterBatch[];
   matches: MatchResult[];
   pendingReviewMatches: MatchResult[];
@@ -250,6 +253,7 @@ export function FridoStoreProvider({ children }: { children: React.ReactNode }) 
   const pendingReviewMatches = useMemo(() => data?.pendingReviewMatches ?? [], [data]);
   const dashboardTotals = useMemo(() => data?.dashboardTotals ?? null, [data]);
   const stickers = useMemo(() => data?.stickers ?? [], [data]);
+  const vendors = useMemo(() => data?.vendors ?? [], [data]);
   const reports = useMemo(() => data?.reports ?? [], [data]);
   const activities = useMemo(() => data?.activities ?? [], [data]);
 
@@ -459,6 +463,7 @@ export function FridoStoreProvider({ children }: { children: React.ReactNode }) 
     user: data?.user ?? null,
     engineVersion: data?.engineVersion ?? "",
     stickers,
+    vendors,
     batches,
     matches,
     pendingReviewMatches,

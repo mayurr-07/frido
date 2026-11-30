@@ -54,6 +54,10 @@ export async function GET(request: NextRequest) {
           marketedBy: stickerReferences.marketedBy,
           countryOfOrigin: stickerReferences.countryOfOrigin,
           customerCare: stickerReferences.customerCare,
+          manufacturerName: stickerReferences.manufacturerName,
+          bisCertificationUrl: stickerReferences.bisCertificationUrl,
+          defaultPrintCopies: stickerReferences.defaultPrintCopies,
+          extendedMetadata: stickerReferences.extendedMetadata,
           category: stickerReferences.category,
           cmlNumber: stickerReferences.cmlNumber,
           isStandard: stickerReferences.isStandard,
@@ -106,9 +110,24 @@ export async function GET(request: NextRequest) {
 
     const docNameByStickerId = new Map<string, string | null>();
     const extractionNoteByStickerId = new Map<string, string | null>();
+    const extraStickerMetaById = new Map<
+      string,
+      {
+        manufacturerName: string | null;
+        bisCertificationUrl: string | null;
+        defaultPrintCopies: number;
+        extendedMetadata: Record<string, unknown>;
+      }
+    >();
     for (const s of allStickers) {
       docNameByStickerId.set(s.id, s.documentName ?? null);
       extractionNoteByStickerId.set(s.id, s.extractionNote ?? null);
+      extraStickerMetaById.set(s.id, {
+        manufacturerName: s.manufacturerName ?? null,
+        bisCertificationUrl: s.bisCertificationUrl ?? null,
+        defaultPrintCopies: s.defaultPrintCopies ?? 2,
+        extendedMetadata: s.extendedMetadata ?? {},
+      });
     }
 
     const resolved = resolveStickerCandidates(
@@ -145,6 +164,10 @@ export async function GET(request: NextRequest) {
         complianceType: c.sticker.complianceType ?? null,
         complianceYear: c.sticker.complianceYear ?? null,
         complianceCategory: c.sticker.complianceCategory ?? null,
+        manufacturerName: extraStickerMetaById.get(c.sticker.id)?.manufacturerName ?? null,
+        bisCertificationUrl: extraStickerMetaById.get(c.sticker.id)?.bisCertificationUrl ?? null,
+        defaultPrintCopies: extraStickerMetaById.get(c.sticker.id)?.defaultPrintCopies ?? 2,
+        extendedMetadata: extraStickerMetaById.get(c.sticker.id)?.extendedMetadata ?? {},
         extractionStatus: c.sticker.extractionStatus ?? "extracted",
         extractionNote: extractionNoteByStickerId.get(c.sticker.id) ?? null,
         familyKey: c.sticker.familyKey ?? null,

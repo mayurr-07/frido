@@ -13,6 +13,7 @@
  */
 
 import { normalizeComplianceValue } from "@/lib/compliance";
+import { sizesMatchBoundary } from "./fieldComparator";
 
 export const ENGINE_VERSION = "2.0.0";
 
@@ -272,9 +273,7 @@ function attributeComparisons(
       alignment:
         !product.size || !sticker.sizeVariant
           ? "missing"
-          : normalizeText(product.size) === normalizeText(sticker.sizeVariant) ||
-            normalizeText(product.size).includes(normalizeText(sticker.sizeVariant)) ||
-            normalizeText(sticker.sizeVariant).includes(normalizeText(product.size))
+          : sizesMatchBoundary(product.size, sticker.sizeVariant)
           ? "match"
           : "differs",
     },
@@ -654,19 +653,39 @@ export function matchProduct(
   const scored = stickers
     .map((sticker) => {
       const stickerFamily = deriveFamilyKey(sticker.stickerIdentifier);
-      const familyMatch = normalizeCode(sticker.familyKey ?? "") === normalizeCode(productFamily);
+      const storedFamily = normalizeCode(sticker.familyKey ?? "");
+      const familyMatch =
+        Boolean(storedFamily) &&
+        (storedFamily === normalizeCode(productFamily) || code.startsWith(`${storedFamily}-`));
       const identifierPrefix =
         code.startsWith(normalizeCode(sticker.stickerIdentifier)) ||
         normalizeCode(sticker.stickerIdentifier).startsWith(code.slice(0, Math.max(6, code.length - 3)));
       const namesMatch = nameTokensMatch(product, sticker);
       const sameDerivedFamily = Boolean(productFamily) && stickerFamily === productFamily;
-      const relevance = [familyMatch, identifierPrefix, namesMatch, sameDerivedFamily].filter(Boolean).length;
+      const baseSignalCount = [familyMatch, identifierPrefix, namesMatch, sameDerivedFamily].filter(Boolean).length;
+      if (baseSignalCount === 0) return { sticker, relevance: 0 };
+
+      const sizeAligned = Boolean(
+        product.size && sticker.sizeVariant && sizesMatchBoundary(product.size, sticker.sizeVariant)
+      );
+      const colorAligned = Boolean(
+        product.color &&
+          sticker.colorVariant &&
+          normalizeText(product.color) === normalizeText(sticker.colorVariant)
+      );
+      const relevance = baseSignalCount * 10 + (sizeAligned ? 40 : 0) + (colorAligned ? 20 : 0);
       return { sticker, relevance };
     })
     .filter((entry) => entry.relevance > 0)
-    .sort((a, b) => b.relevance - a.relevance);
+    .sort((a, b) =>
+      b.relevance !== a.relevance
+        ? b.relevance - a.relevance
+        : a.sticker.stickerIdentifier.localeCompare(b.sticker.stickerIdentifier)
+    );
 
-  const candidates = scored.slice(0, 3).map((entry) => entry.sticker);
+  const sameFamilySet = new Set(scored.map((e) => normalizeCode(e.sticker.familyKey ?? deriveFamilyKey(e.sticker.stickerIdentifier))));
+  const maxCandidates = sameFamilySet.size === 1 && scored.length <= 10 ? 10 : 3;
+  const candidates = scored.slice(0, maxCandidates).map((entry) => entry.sticker);
 
   if (candidates.length === 0) {
     return {

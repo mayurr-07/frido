@@ -13,7 +13,9 @@ import {
   stickerDocuments,
   stickerReferences,
   users,
+  vendorCmlRecords,
 } from "@/db/schema";
+import { serializeVendorCmlRecord } from "@/lib/vendorCml";
 import type { SessionUser } from "@/server/auth";
 import { ApiError } from "@/server/errors";
 import { ENGINE_VERSION, matchBatch, type EngineMapping, type EngineProduct, type EngineSticker } from "@/server/matching/engine";
@@ -224,6 +226,7 @@ function toSticker(row: StickerRow): StickerReference {
     batchNumber: row.batchNumber ?? undefined,
     packagedBy: row.packagedBy ?? undefined,
     marketedBy: row.marketedBy ?? undefined,
+    manufacturerName: row.manufacturerName ?? undefined,
     countryOfOrigin: row.countryOfOrigin ?? undefined,
     mrp: num(row.mrp),
     customerCareDetails: row.customerCare ?? undefined,
@@ -232,9 +235,16 @@ function toSticker(row: StickerRow): StickerReference {
     category: row.category ?? undefined,
     cmlNumber: row.cmlNumber ?? undefined,
     isStandard: row.isStandard ?? undefined,
+    bisCertificationUrl: row.bisCertificationUrl ?? undefined,
     complianceType: row.complianceType ?? undefined,
     complianceYear: row.complianceYear ?? undefined,
     complianceCategory: row.complianceCategory ?? undefined,
+    sourcePage: row.sourcePage ?? undefined,
+    extractionSequence: row.extractionSequence ?? undefined,
+    defaultPrintCopies: row.defaultPrintCopies ?? 2,
+    duplicateCopiesDetected: row.duplicateCopiesDetected ?? 1,
+    vendorRecordId: row.vendorRecordId ?? undefined,
+    extendedMetadata: row.extendedMetadata ?? undefined,
     originalExtracted: row.originalExtracted ?? undefined,
     familyKey: row.familyKey ?? undefined,
     missingFields: row.missingFields ?? [],
@@ -541,6 +551,12 @@ export async function getBootstrap(user: SessionUser) {
     .innerJoin(stickerDocuments, eq(stickerReferences.documentId, stickerDocuments.id))
     .orderBy(asc(stickerReferences.stickerIdentifier));
 
+  const vendorRows = await db
+    .select()
+    .from(vendorCmlRecords)
+    .where(eq(vendorCmlRecords.sourceLabel, "vendor_cml_table"))
+    .orderBy(asc(vendorCmlRecords.serialNo));
+
   const batchRows = await db
     .select({ batch: batchColumns, uploaderName: users.displayName })
     .from(csvBatches)
@@ -620,6 +636,7 @@ export async function getBootstrap(user: SessionUser) {
         documentSource: row.documentSource,
       })
     ),
+    vendors: vendorRows.map(serializeVendorCmlRecord),
     batches: batchRows.map((row) => toBatch(row.batch, row.uploaderName ?? "Unknown")),
     matches,
     pendingReviewMatches,

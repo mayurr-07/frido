@@ -79,6 +79,15 @@ interface CandidateStickerDto {
   marketedBy: string | null;
   countryOfOrigin: string | null;
   customerCare: string | null;
+  cmlNumber?: string | null;
+  isStandard?: string | null;
+  complianceType?: string | null;
+  complianceYear?: string | null;
+  complianceCategory?: string | null;
+  manufacturerName?: string | null;
+  bisCertificationUrl?: string | null;
+  defaultPrintCopies?: number;
+  extendedMetadata?: Record<string, unknown>;
   extractionStatus: "extracted" | "needs_attention" | "conflicted";
   extractionNote: string | null;
   familyKey: string | null;
@@ -295,6 +304,15 @@ export function SkuBarcodeFlow() {
     customerCareDetails: c.customerCare ?? undefined,
     colorVariant: c.colorVariant ?? undefined,
     sizeVariant: c.sizeVariant ?? undefined,
+    cmlNumber: c.cmlNumber ?? undefined,
+    isStandard: c.isStandard ?? undefined,
+    complianceType: c.complianceType ?? undefined,
+    complianceYear: c.complianceYear ?? undefined,
+    complianceCategory: c.complianceCategory ?? undefined,
+    manufacturerName: c.manufacturerName ?? undefined,
+    bisCertificationUrl: c.bisCertificationUrl ?? undefined,
+    defaultPrintCopies: c.defaultPrintCopies ?? 2,
+    extendedMetadata: c.extendedMetadata ?? undefined,
     familyKey: c.familyKey ?? undefined,
     missingFields: c.missingFields ?? [],
     extractionStatus: c.extractionStatus,

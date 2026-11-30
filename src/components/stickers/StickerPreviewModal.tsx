@@ -1,7 +1,8 @@
 "use client";
 
 /**
- * StickerPreviewModal — renders a visual Price Sticker label preview and
+ * StickerPreviewModal — renders an authentic bordered Price Sticker preview
+ * (with Original vs Updated toggle and configurable copy printing) plus
  * optional live field-by-field comparison against a Master Product SKU.
  */
 
@@ -23,9 +24,8 @@ import type {
   FieldComparisonStatus,
   ProductStickerComparisonSummary,
 } from "@/server/matching/fieldComparator";
-import { FridoLogo } from "@/components/shared/FridoLogo";
-import { PrintPortal } from "@/components/shared/PrintPortal";
-import { usePrintTrigger } from "@/lib/usePrintTrigger";
+import { OfficialStickerCard } from "./OfficialStickerCard";
+import { StickerPrintModal } from "./StickerPrintModal";
 import { formatCurrency } from "@/lib/utils";
 
 interface StickerPreviewModalProps {
@@ -61,10 +61,11 @@ export function StickerPreviewModal({
   trigger,
 }: StickerPreviewModalProps) {
   const [open, setOpen] = useState(false);
+  const [printModalOpen, setPrintModalOpen] = useState(false);
+  const [previewMode, setPreviewMode] = useState<"updated" | "original">("updated");
   const [fetchedComparison, setFetchedComparison] =
     useState<ProductStickerComparisonSummary | null>(null);
   const [fetchDone, setFetchDone] = useState(false);
-  const triggerPrint = usePrintTrigger();
 
   const comparison = precomputedComparison ?? fetchedComparison;
   const loading = Boolean(open && productCode && !precomputedComparison && !fetchDone);
@@ -102,99 +103,23 @@ export function StickerPreviewModal({
       label: "MRP (Incl. of all taxes)",
       value: sticker.mrp !== undefined ? formatCurrency(sticker.mrp) : undefined,
     },
-    { key: "colorVariant", label: "Colour Variant", value: sticker.colorVariant },
+    { key: "colorVariant", label: "Colour", value: sticker.colorVariant },
     { key: "sizeVariant", label: "Size Variant", value: sticker.sizeVariant },
-    { key: "dimensions", label: "Dimensions", value: sticker.dimensions },
+    { key: "dimensions", label: "Size / Dimensions", value: sticker.dimensions },
     { key: "netQuantity", label: "Net Quantity", value: sticker.netQuantity },
+    { key: "manufacturerName", label: "Name of the Manufacturer", value: sticker.manufacturerName },
+    { key: "manufacturingMonthYear", label: "Month / Year of Manufacturing", value: sticker.manufacturingMonthYear },
     { key: "batchNumber", label: "Batch Number", value: sticker.batchNumber },
-    { key: "manufacturingMonthYear", label: "Mfg. Month/Year", value: sticker.manufacturingMonthYear },
-    { key: "packagedBy", label: "Packaged By", value: sticker.packagedBy },
-    { key: "marketedBy", label: "Marketed By", value: sticker.marketedBy },
+    { key: "packagedBy", label: "Packaged & Marketed By", value: sticker.packagedBy ?? sticker.marketedBy },
     { key: "countryOfOrigin", label: "Country of Origin", value: sticker.countryOfOrigin },
     { key: "customerCareDetails", label: "Customer Care", value: sticker.customerCareDetails },
     { key: "cmlNumber", label: "CML Number", value: sticker.cmlNumber },
     { key: "isStandard", label: "IS Standard", value: sticker.isStandard },
+    { key: "bisCertificationUrl", label: "BIS Certification Website", value: sticker.bisCertificationUrl },
     { key: "complianceType", label: "Type", value: sticker.complianceType },
     { key: "complianceYear", label: "Year", value: sticker.complianceYear },
     { key: "complianceCategory", label: "Category", value: sticker.complianceCategory },
   ].filter((f) => f.value !== undefined && f.value !== "");
-
-  const stickerCardContent = (
-    <>
-      <div className="flex items-center justify-between border-b border-[#EAEAE7] pb-3">
-        <FridoLogo variant="wordmark" className="scale-90 origin-left" />
-        <span className="font-mono text-[11px] font-semibold text-[#171717]">
-          {sticker.stickerIdentifier}
-        </span>
-      </div>
-      <div className="mt-3 space-y-1.5">
-        <p className="text-sm font-bold text-[#171717]">{sticker.productName}</p>
-        {sticker.commonName && (
-          <p className="text-xs text-[#666666]">Common Name: {sticker.commonName}</p>
-        )}
-        <div className="grid grid-cols-2 gap-x-4 gap-y-1 pt-2 text-[11px] text-[#444]">
-          {sticker.netQuantity && (
-            <div>
-              <span className="text-[#888888]">Net Qty:</span> {sticker.netQuantity}
-            </div>
-          )}
-          {sticker.dimensions && (
-            <div className="col-span-2">
-              <span className="text-[#888888]">Dimensions:</span> {sticker.dimensions}
-            </div>
-          )}
-          {sticker.colorVariant && (
-            <div>
-              <span className="text-[#888888]">Colour:</span> {sticker.colorVariant}
-            </div>
-          )}
-          {sticker.sizeVariant && (
-            <div>
-              <span className="text-[#888888]">Size:</span> {sticker.sizeVariant}
-            </div>
-          )}
-          {sticker.cmlNumber && (
-            <div>
-              <span className="text-[#888888]">CML No.:</span> {sticker.cmlNumber}
-            </div>
-          )}
-          {sticker.isStandard && (
-            <div>
-              <span className="text-[#888888]">IS Std:</span> {sticker.isStandard}
-            </div>
-          )}
-          {sticker.complianceType && (
-            <div>
-              <span className="text-[#888888]">Type:</span> {sticker.complianceType}
-            </div>
-          )}
-          {sticker.complianceYear && (
-            <div>
-              <span className="text-[#888888]">Year:</span> {sticker.complianceYear}
-            </div>
-          )}
-          {sticker.complianceCategory && (
-            <div className="col-span-2">
-              <span className="text-[#888888]">Category:</span> {sticker.complianceCategory}
-            </div>
-          )}
-        </div>
-        {sticker.customerCareDetails && (
-          <p className="pt-1 text-[10.5px] leading-snug text-[#666666]">
-            {sticker.customerCareDetails}
-          </p>
-        )}
-        <div className="mt-3 flex items-baseline justify-between border-t border-dashed border-[#DCDCD7] pt-3">
-          <span className="text-[11px] text-[#666666]">
-            MRP (Incl. of all taxes)
-          </span>
-          <span className="text-base font-extrabold text-[#171717] tabular-nums">
-            {sticker.mrp !== undefined ? formatCurrency(sticker.mrp) : "Missing"}
-          </span>
-        </div>
-      </div>
-    </>
-  );
 
   const statusColor = {
     extracted: "text-[#16834A] bg-[#EAF5EE]",
@@ -222,7 +147,7 @@ export function StickerPreviewModal({
         )}
       </button>
 
-      {open && (
+      {open && !printModalOpen && (
         <>
           <div
             className="fixed inset-0 z-40 bg-black/40 backdrop-blur-sm print:hidden"
@@ -237,7 +162,7 @@ export function StickerPreviewModal({
             aria-label="Price sticker preview"
           >
             {/* Header */}
-            <div className="flex items-start justify-between border-b border-[#EAEAE7] bg-[#FAFAF8] px-5 py-4">
+            <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#EAEAE7] bg-[#FAFAF8] px-5 py-4">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-sm font-semibold text-[#171717]">
@@ -257,13 +182,37 @@ export function StickerPreviewModal({
                 <p className="mt-0.5 text-xs text-[#666666]">{sticker.documentName}</p>
               </div>
               <div className="flex items-center gap-1.5">
+                {sticker.originalExtracted && (
+                  <div className="inline-flex rounded-lg border border-[#EAEAE7] bg-white p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewMode("updated")}
+                      className={[
+                        "rounded-md px-2 py-1 font-medium",
+                        previewMode === "updated" ? "bg-[#171717] text-white" : "text-[#666666]",
+                      ].join(" ")}
+                    >
+                      Updated
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewMode("original")}
+                      className={[
+                        "rounded-md px-2 py-1 font-medium",
+                        previewMode === "original" ? "bg-[#171717] text-white" : "text-[#666666]",
+                      ].join(" ")}
+                    >
+                      Original
+                    </button>
+                  </div>
+                )}
                 <button
                   type="button"
-                  onClick={triggerPrint}
-                  className="inline-flex items-center gap-1.5 rounded-[9px] border border-[#DCDCD7] bg-white px-3 py-1.5 text-xs font-medium text-[#171717] hover:bg-[#F5F5F2]"
+                  onClick={() => setPrintModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-[9px] bg-[#171717] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#080808]"
                 >
-                  <Printer className="h-3.5 w-3.5" />
-                  Print
+                  <Printer className="h-3.5 w-3.5 text-[#FCD10C]" />
+                  Print / Copies
                 </button>
                 <button
                   type="button"
@@ -278,14 +227,17 @@ export function StickerPreviewModal({
 
             {/* Scrollable Body */}
             <div className="flex-1 space-y-5 overflow-y-auto p-5">
-              {/* Visual Price Sticker Mockup */}
-              <div className="mx-auto max-w-md rounded-2xl border-2 border-[#171717] bg-white p-5 shadow-xs">
-                {stickerCardContent}
+              {/* Visual Official Price Sticker */}
+              <div className="mx-auto max-w-lg">
+                <OfficialStickerCard
+                  sticker={sticker}
+                  useOriginal={previewMode === "original" && Boolean(sticker.originalExtracted)}
+                />
               </div>
 
               {/* Field-by-Field Comparison against Master SKU */}
               {productCode && (
-                <div className="rounded-xl border border-[#EAEAE7] overflow-hidden">
+                <div className="overflow-hidden rounded-xl border border-[#EAEAE7]">
                   <div className="flex items-center justify-between border-b border-[#EAEAE7] bg-[#FAFAF8] px-4 py-2.5">
                     <h3 className="text-xs font-semibold text-[#171717]">
                       Field-by-Field Comparison ({productCode})
@@ -348,7 +300,7 @@ export function StickerPreviewModal({
               )}
 
               {/* Raw extracted attributes table */}
-              <div className="rounded-xl border border-[#EAEAE7] overflow-hidden">
+              <div className="overflow-hidden rounded-xl border border-[#EAEAE7]">
                 <div className="border-b border-[#EAEAE7] bg-[#FAFAF8] px-4 py-2.5">
                   <h3 className="text-xs font-semibold text-[#171717]">All Extracted Sticker Fields</h3>
                 </div>
@@ -356,8 +308,8 @@ export function StickerPreviewModal({
                   <tbody className="divide-y divide-[#EAEAE7]">
                     {fields.map((f) => (
                       <tr key={f.key} className="hover:bg-[#FAFAF8]">
-                        <td className="w-44 px-4 py-2 font-medium text-[#666666]">{f.label}</td>
-                        <td className="px-4 py-2 font-medium text-[#171717]">{f.value}</td>
+                        <td className="w-48 px-4 py-2 font-medium text-[#666666]">{f.label}</td>
+                        <td className="whitespace-pre-line px-4 py-2 font-medium text-[#171717]">{f.value}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -365,15 +317,15 @@ export function StickerPreviewModal({
               </div>
             </div>
           </div>
-
-          {/* Dedicated single-sticker print portal (only printed markup on Print) */}
-          <PrintPortal>
-            <div className="sticker-print-card rounded-2xl border-2 border-[#171717] bg-white p-5">
-              {stickerCardContent}
-            </div>
-          </PrintPortal>
         </>
       )}
+
+      <StickerPrintModal
+        open={printModalOpen}
+        onClose={() => setPrintModalOpen(false)}
+        items={[{ sticker, copies: sticker.defaultPrintCopies ?? 2 }]}
+        title={`Print ${sticker.stickerIdentifier}`}
+      />
     </>
   );
 }

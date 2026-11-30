@@ -16,6 +16,7 @@ import {
   compareProductWithSticker,
   matchesIdentifierBoundary,
   normIdentifierCode,
+  sizesMatchBoundary,
   type ProductStickerComparisonSummary,
 } from "./fieldComparator";
 import type { MasterProductInput, StickerInput } from "./fieldMapper";
@@ -197,6 +198,18 @@ export function resolveStickerCandidates(
     }
 
     if (!ruleTier) continue;
+
+    // Reward exact variant alignment (size & colour) as deterministic tie-breaker
+    if (product.size && sticker.sizeVariant && sizesMatchBoundary(product.size, sticker.sizeVariant)) {
+      score += 40;
+    }
+    if (
+      product.color &&
+      sticker.colorVariant &&
+      product.color.trim().toLowerCase() === sticker.colorVariant.trim().toLowerCase()
+    ) {
+      score += 20;
+    }
 
     rawMatches.push({
       sticker,

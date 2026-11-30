@@ -26,6 +26,7 @@ import {
   FileSearch,
   HelpCircle,
   Loader2,
+  Printer,
   SlidersHorizontal,
 } from "lucide-react";
 import type { MatchResult, MatchStatus, MatchType, Report } from "@/types/frido";
@@ -45,6 +46,7 @@ import { TableLoadingSkeleton } from "@/components/shared/LoadingSkeleton";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { MatchDetailDrawer } from "@/components/matching/MatchDetailDrawer";
 import { ReportPreviewModal } from "@/components/reports/ReportPreviewModal";
+import { StickerPrintModal, type PrintStickerItem } from "@/components/stickers/StickerPrintModal";
 import { cn, formatCurrency, formatDateTime, formatShortDate } from "@/lib/utils";
 
 type StatusTab = "all" | MatchStatus;
@@ -95,6 +97,7 @@ function MatchingResultsContent() {
   const [colMenuOpen, setColMenuOpen] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [selectedMatch, setSelectedMatch] = useState<MatchResult | null>(null);
+  const [printItems, setPrintItems] = useState<PrintStickerItem[] | null>(null);
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
   const [previewReport, setPreviewReport] = useState<Report | null>(null);
   const [generatingReport, setGeneratingReport] = useState(false);
@@ -313,6 +316,24 @@ function MatchingResultsContent() {
             className="flex items-center justify-end gap-1.5"
             onClick={(e) => e.stopPropagation()}
           >
+            {row.original.matchedSticker && (
+              <button
+                type="button"
+                onClick={() =>
+                  setPrintItems([
+                    {
+                      sticker: row.original.matchedSticker!,
+                      copies: row.original.matchedSticker!.defaultPrintCopies ?? 2,
+                    },
+                  ])
+                }
+                title="Print matched sticker"
+                className="inline-flex items-center gap-1 rounded-lg border border-[#EAEAE7] bg-white px-2.5 py-1 text-xs font-medium text-[#171717] transition-colors hover:border-[#171717] hover:bg-[#F5F5F2]"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Print
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSelectedMatch(row.original)}
@@ -373,6 +394,9 @@ function MatchingResultsContent() {
     const found = serverMatches.find((m) => m.id === id) ?? matches.find((m) => m.id === id);
     return found && found.matchedSticker && found.status !== "confirmed" && found.status !== "conflict";
   });
+  const printableSelectedStickers = selectedRowIds
+    .map((id) => (serverMatches.find((m) => m.id === id) ?? matches.find((m) => m.id === id))?.matchedSticker ?? null)
+    .filter((s): s is NonNullable<typeof s> => s !== null);
 
   const handleDownloadReport = async () => {
     if (!currentBatch || generatingReport) return;
@@ -726,6 +750,23 @@ function MatchingResultsContent() {
               {selectedRowIds.length} product(s) selected
             </span>
             <div className="flex flex-wrap items-center gap-2">
+              {printableSelectedStickers.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPrintItems(
+                      printableSelectedStickers.map((s) => ({
+                        sticker: s,
+                        copies: s.defaultPrintCopies ?? 2,
+                      }))
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#171717] px-3 py-1.5 font-semibold text-white hover:bg-[#080808]"
+                >
+                  <Printer className="h-3.5 w-3.5 text-[#FCD10C]" />
+                  Print Matched Stickers ({printableSelectedStickers.length})
+                </button>
+              )}
               {approvableSelectedIds.length > 0 && (
                 <button
                   type="button"
@@ -893,6 +934,25 @@ function MatchingResultsContent() {
       <MatchDetailDrawer
         match={liveSelectedMatch}
         onClose={() => setSelectedMatch(null)}
+        onStickerUpdated={() => {
+          if (currentBatch) {
+            const batchUuid = currentBatch.uuid ?? currentBatch.id;
+            void fetchMatchPage(batchUuid, {
+              page: matchPage,
+              pageSize: matchPageSize,
+              status: statusFilter !== "all" ? statusFilter : undefined,
+              q: debouncedQuery || undefined,
+            });
+          }
+        }}
+      />
+
+      {/* Print Matched Stickers Modal */}
+      <StickerPrintModal
+        open={Boolean(printItems)}
+        onClose={() => setPrintItems(null)}
+        items={printItems ?? []}
+        title={`Print Matched Product Sticker(s)`}
       />
 
       {/* Bulk Approve Confirmation */}

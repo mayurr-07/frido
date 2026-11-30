@@ -26,7 +26,7 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
           mobileOpen={mobileNavOpen}
           onCloseMobile={() => setMobileNavOpen(false)}
         />
-        <div className="relative z-10 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden print:block print:h-auto print:overflow-visible">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden print:block print:h-auto print:overflow-visible">
           <AppTopbar onOpenMobileNav={() => setMobileNavOpen(true)} />
           <div
             id="workspace-scroll-container"

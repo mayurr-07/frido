@@ -11,28 +11,37 @@ import {
   History,
   Package,
   Pencil,
+  Printer,
   X,
   XCircle,
 } from "lucide-react";
-import type { MatchResult } from "@/types/frido";
+import type { MatchResult, StickerReference } from "@/types/frido";
 import { MatchTypeBadge, StatusBadge } from "@/components/shared/StatusBadge";
 import { MatchEvidenceList } from "./MatchEvidenceList";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { ComplianceEditModal } from "@/components/shared/ComplianceEditModal";
+import { OfficialStickerCard } from "@/components/stickers/OfficialStickerCard";
+import { StickerPrintModal } from "@/components/stickers/StickerPrintModal";
 import { useFridoStore } from "@/context/FridoStoreContext";
 import { formatCurrency, formatDateTime } from "@/lib/utils";
 
 interface MatchDetailDrawerProps {
   match: MatchResult | null;
   onClose: () => void;
+  onStickerUpdated?: () => void;
 }
 
-export function MatchDetailDrawer({ match, onClose }: MatchDetailDrawerProps) {
+export function MatchDetailDrawer({
+  match,
+  onClose,
+  onStickerUpdated,
+}: MatchDetailDrawerProps) {
   const { approveMatch, rejectMatch, user } = useFridoStore();
   const isAdmin = user?.role === "super_admin";
   const [confirmMode, setConfirmMode] = useState<"approve" | "reject" | null>(null);
   const [note, setNote] = useState("");
   const [editTarget, setEditTarget] = useState<"master_product" | "sticker_reference" | null>(null);
+  const [printStickerTarget, setPrintStickerTarget] = useState<StickerReference | null>(null);
 
   // Reset per-match local form state when the inspected record changes.
   useEffect(() => {
@@ -209,21 +218,33 @@ export function MatchDetailDrawer({ match, onClose }: MatchDetailDrawerProps) {
                 </div>
 
                 <div className="rounded-xl border border-[#EAEAE7] bg-white p-4">
-                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#171717]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#171717]">
                     <span className="flex items-center gap-2">
                       <FileText className="h-3.5 w-3.5 text-[#666666]" />
                       Sticker Reference
                     </span>
-                    {isAdmin && match.matchedSticker && (
-                      <button
-                        type="button"
-                        onClick={() => setEditTarget("sticker_reference")}
-                        className="inline-flex items-center gap-1 rounded-md border border-[#DCDCD7] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#171717] hover:bg-[#F5F5F2]"
-                      >
-                        <Pencil className="h-2.5 w-2.5" />
-                        Edit
-                      </button>
-                    )}
+                    <div className="flex items-center gap-1.5">
+                      {match.matchedSticker && (
+                        <button
+                          type="button"
+                          onClick={() => setPrintStickerTarget(match.matchedSticker)}
+                          className="inline-flex items-center gap-1 rounded-md bg-[#171717] px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-[#080808]"
+                        >
+                          <Printer className="h-2.5 w-2.5 text-[#FCD10C]" />
+                          Print
+                        </button>
+                      )}
+                      {isAdmin && match.matchedSticker && (
+                        <button
+                          type="button"
+                          onClick={() => setEditTarget("sticker_reference")}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#DCDCD7] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#171717] hover:bg-[#F5F5F2]"
+                        >
+                          <Pencil className="h-2.5 w-2.5" />
+                          Edit
+                        </button>
+                      )}
+                    </div>
                   </div>
                   {match.matchedSticker ? (
                     <dl className="mt-3 space-y-2 text-xs">
@@ -239,6 +260,20 @@ export function MatchDetailDrawer({ match, onClose }: MatchDetailDrawerProps) {
                           {match.matchedSticker.documentName}
                         </dd>
                       </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[#666666]">Product Name</dt>
+                        <dd className="text-right font-medium text-[#171717]">
+                          {match.matchedSticker.productName}
+                        </dd>
+                      </div>
+                      {match.matchedSticker.commonName && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-[#666666]">Common Name</dt>
+                          <dd className="font-medium text-[#171717]">
+                            {match.matchedSticker.commonName}
+                          </dd>
+                        </div>
+                      )}
                       {match.matchedSticker.netQuantity && (
                         <div className="flex justify-between gap-2">
                           <dt className="text-[#666666]">Net Qty</dt>
@@ -247,11 +282,51 @@ export function MatchDetailDrawer({ match, onClose }: MatchDetailDrawerProps) {
                           </dd>
                         </div>
                       )}
+                      {match.matchedSticker.colorVariant && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-[#666666]">Colour</dt>
+                          <dd className="font-medium text-[#171717]">
+                            {match.matchedSticker.colorVariant}
+                          </dd>
+                        </div>
+                      )}
+                      {match.matchedSticker.sizeVariant && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-[#666666]">Size Variant</dt>
+                          <dd className="font-medium text-[#171717]">
+                            {match.matchedSticker.sizeVariant}
+                          </dd>
+                        </div>
+                      )}
                       {match.matchedSticker.dimensions && (
                         <div className="flex justify-between gap-2">
                           <dt className="text-[#666666]">Dimensions</dt>
                           <dd className="text-right font-medium text-[#171717]">
                             {match.matchedSticker.dimensions}
+                          </dd>
+                        </div>
+                      )}
+                      {match.matchedSticker.manufacturerName && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-[#666666]">Manufacturer</dt>
+                          <dd className="text-right font-medium text-[#171717]">
+                            {match.matchedSticker.manufacturerName}
+                          </dd>
+                        </div>
+                      )}
+                      {match.matchedSticker.manufacturingMonthYear && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-[#666666]">Mfg. Month/Year</dt>
+                          <dd className="text-right font-medium text-[#171717]">
+                            {match.matchedSticker.manufacturingMonthYear}
+                          </dd>
+                        </div>
+                      )}
+                      {match.matchedSticker.countryOfOrigin && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-[#666666]">Country of Origin</dt>
+                          <dd className="font-medium text-[#171717]">
+                            {match.matchedSticker.countryOfOrigin}
                           </dd>
                         </div>
                       )}
@@ -279,6 +354,22 @@ export function MatchDetailDrawer({ match, onClose }: MatchDetailDrawerProps) {
                           {formatCurrency(match.matchedSticker.mrp)}
                         </dd>
                       </div>
+                      {(match.matchedSticker.packagedBy || match.matchedSticker.marketedBy) && (
+                        <div className="border-t border-[#EAEAE7] pt-2">
+                          <dt className="text-[#666666]">Packaged &amp; Marketed By</dt>
+                          <dd className="mt-0.5 whitespace-pre-line text-[11px] text-[#171717]">
+                            {match.matchedSticker.packagedBy ?? match.matchedSticker.marketedBy}
+                          </dd>
+                        </div>
+                      )}
+                      {match.matchedSticker.customerCareDetails && (
+                        <div className="border-t border-[#EAEAE7] pt-2">
+                          <dt className="text-[#666666]">Customer Care</dt>
+                          <dd className="mt-0.5 whitespace-pre-line text-[11px] text-[#171717]">
+                            {match.matchedSticker.customerCareDetails}
+                          </dd>
+                        </div>
+                      )}
                     </dl>
                   ) : (
                     <div className="mt-4 rounded-lg border border-dashed border-[#DCDCD7] bg-[#FAFAF8] p-4 text-center text-xs text-[#666666]">
@@ -287,6 +378,67 @@ export function MatchDetailDrawer({ match, onClose }: MatchDetailDrawerProps) {
                   )}
                 </div>
               </div>
+
+              {/* Official Sticker Preview Card when a sticker matched */}
+              {match.matchedSticker && (
+                <div>
+                  <div className="mb-2 flex items-center justify-between">
+                    <h3 className="text-xs font-semibold tracking-wide text-[#666666] uppercase">
+                      Matched Sticker Sheet Preview
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setPrintStickerTarget(match.matchedSticker)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#DCDCD7] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#171717] hover:bg-[#F5F5F2]"
+                    >
+                      <Printer className="h-3 w-3" />
+                      Print Copies
+                    </button>
+                  </div>
+                  <OfficialStickerCard sticker={match.matchedSticker} compact />
+                </div>
+              )}
+
+              {/* Multiple Relevant Variants Selector / Printer */}
+              {match.candidateStickers.length > 1 && (
+                <div>
+                  <h3 className="mb-2 text-xs font-semibold tracking-wide text-[#666666] uppercase">
+                    Relevant Sticker Variants ({match.candidateStickers.length})
+                  </h3>
+                  <div className="divide-y divide-[#EAEAE7] rounded-xl border border-[#EAEAE7] bg-[#FAFAF8]">
+                    {match.candidateStickers.map((cand) => (
+                      <div
+                        key={cand.id}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-mono font-semibold text-[#171717]">
+                            {cand.stickerIdentifier}
+                            {match.matchedSticker?.id === cand.id && (
+                              <span className="ml-2 rounded-full bg-[#EAF5EE] px-2 py-0.5 text-[10px] font-semibold text-[#16834A]">
+                                Primary Match
+                              </span>
+                            )}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-[#666666]">
+                            {cand.dimensions ?? cand.sizeVariant ?? cand.productName}
+                            {cand.cmlNumber ? ` · CML ${cand.cmlNumber}` : ""}
+                            {cand.mrp !== undefined ? ` · ₹${cand.mrp}` : ""}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setPrintStickerTarget(cand)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#DCDCD7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#171717] hover:bg-[#F5F5F2]"
+                        >
+                          <Printer className="h-3 w-3" />
+                          Print
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Matching Evidence */}
               <div>
@@ -455,7 +607,32 @@ export function MatchDetailDrawer({ match, onClose }: MatchDetailDrawerProps) {
             complianceType: match.matchedSticker.complianceType ?? null,
             complianceYear: match.matchedSticker.complianceYear ?? null,
             complianceCategory: match.matchedSticker.complianceCategory ?? null,
+            colorVariant: match.matchedSticker.colorVariant ?? null,
+            sizeVariant: match.matchedSticker.sizeVariant ?? null,
+            manufacturerName: match.matchedSticker.manufacturerName ?? null,
+            manufacturingMonthYear: match.matchedSticker.manufacturingMonthYear ?? null,
+            packagedBy: match.matchedSticker.packagedBy ?? match.matchedSticker.marketedBy ?? null,
+            countryOfOrigin: match.matchedSticker.countryOfOrigin ?? null,
+            bisCertificationUrl: match.matchedSticker.bisCertificationUrl ?? null,
+            defaultPrintCopies: match.matchedSticker.defaultPrintCopies ?? 2,
           }}
+          onSaved={() => {
+            onStickerUpdated?.();
+          }}
+        />
+      )}
+
+      {printStickerTarget && (
+        <StickerPrintModal
+          open={Boolean(printStickerTarget)}
+          onClose={() => setPrintStickerTarget(null)}
+          items={[
+            {
+              sticker: printStickerTarget,
+              copies: printStickerTarget.defaultPrintCopies ?? 2,
+            },
+          ]}
+          title={`Print ${printStickerTarget.stickerIdentifier} (SKU: ${match.product.productCode})`}
         />
       )}
     </>

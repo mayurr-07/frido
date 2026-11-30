@@ -120,6 +120,40 @@ export function getRequiredComparisonKeys(sticker: StickerInput): Set<string> {
 const normText = (v?: string | null) =>
   (v ?? "").trim().toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
 
+/**
+ * Boundary-safe size matching: prevents "1" from matching "10 UK" or "11 UK",
+ * while allowing "3" <-> "3 UK", "UK3" <-> "3 UK (35.5 EU)", "10" <-> "UK 10".
+ */
+export function sizesMatchBoundary(a?: string | null, b?: string | null): boolean {
+  const na = normText(a);
+  const nb = normText(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+
+  const extractSizeTokens = (s: string): string[] => {
+    const ukExplicit =
+      s.match(/\b(\d+(?:\.\d+)?)\s*uk\b/i) ??
+      s.match(/\buk\s*(\d+(?:\.\d+)?)\b/i);
+    if (ukExplicit) {
+      return [ukExplicit[1]];
+    }
+    const numOnly = s.match(/^\d+(?:\.\d+)?$/);
+    if (numOnly) return [numOnly[0]];
+
+    return Array.from(
+      new Set(
+        s
+          .split(" ")
+          .filter((part) => part && !["uk", "eu", "cm", "mm", "length", "size"].includes(part))
+      )
+    );
+  };
+
+  const ta = extractSizeTokens(na);
+  const tb = new Set(extractSizeTokens(nb));
+  return ta.some((t) => tb.has(t));
+}
+
 export const normIdentifierCode = (v?: string | null) =>
   (v ?? "").trim().toUpperCase().replace(/[\s_]+/g, "-").replace(/-+/g, "-");
 
@@ -332,8 +366,14 @@ function comparePair(
       };
     }
 
+    case "size": {
+      if (sizesMatchBoundary(mVal, sVal)) {
+        return { ...base, status: "MATCH" };
+      }
+      return { ...base, status: "MISMATCH", reason: `Master "${mVal}" differs from Sticker "${sVal}"` };
+    }
+
     case "color":
-    case "size":
     case "commonName": {
       const mNorm = normText(mVal);
       const sNorm = normText(sVal);

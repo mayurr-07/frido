@@ -58,6 +58,20 @@ export interface Product {
   rawData?: Record<string, string>;
 }
 
+export interface VendorCmlRecord {
+  id: string;
+  serialNo: number;
+  vendorName: string;
+  cmlNumber: string | null;
+  complianceType: string | null;
+  isStandard: string | null;
+  complianceYear: string | null;
+  complianceCategory: string | null;
+  sourceLabel: string;
+  verificationStatus: "verified" | "needs_verification";
+  verificationNote?: string;
+}
+
 export interface StickerReference {
   id: string;
   documentId: string;
@@ -72,6 +86,7 @@ export interface StickerReference {
   batchNumber?: string;
   packagedBy?: string;
   marketedBy?: string;
+  manufacturerName?: string;
   countryOfOrigin?: string;
   mrp?: number;
   customerCareDetails?: string;
@@ -80,9 +95,16 @@ export interface StickerReference {
   category?: string;
   cmlNumber?: string;
   isStandard?: string;
+  bisCertificationUrl?: string;
   complianceType?: string;
   complianceYear?: string;
   complianceCategory?: string;
+  sourcePage?: number;
+  extractionSequence?: number;
+  defaultPrintCopies?: number;
+  duplicateCopiesDetected?: number;
+  vendorRecordId?: string;
+  extendedMetadata?: Record<string, unknown>;
   originalExtracted?: Record<string, string | number | null>;
   familyKey?: string;
   missingFields: string[];

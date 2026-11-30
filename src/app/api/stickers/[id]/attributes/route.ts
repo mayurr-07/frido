@@ -8,8 +8,8 @@ import {
   stickerReferences,
 } from "@/db/schema";
 import {
+  validateExtendedStickerPatch,
   validateStickerMetadataPatch,
-  type StickerMetadataFieldKey,
 } from "@/lib/compliance";
 import { ApiError, apiErrorResponse, requireAdmin, requireUser } from "@/server/auth";
 
@@ -56,6 +56,7 @@ function serializeSticker(
     batchNumber: sr.batchNumber ?? undefined,
     packagedBy: sr.packagedBy ?? undefined,
     marketedBy: sr.marketedBy ?? undefined,
+    manufacturerName: sr.manufacturerName ?? undefined,
     countryOfOrigin: sr.countryOfOrigin ?? undefined,
     mrp: sr.mrp ? Number(sr.mrp) : undefined,
     customerCareDetails: sr.customerCare ?? undefined,
@@ -64,9 +65,16 @@ function serializeSticker(
     category: sr.category ?? undefined,
     cmlNumber: sr.cmlNumber ?? undefined,
     isStandard: sr.isStandard ?? undefined,
+    bisCertificationUrl: sr.bisCertificationUrl ?? undefined,
     complianceType: sr.complianceType ?? undefined,
     complianceYear: sr.complianceYear ?? undefined,
     complianceCategory: sr.complianceCategory ?? undefined,
+    sourcePage: sr.sourcePage ?? undefined,
+    extractionSequence: sr.extractionSequence ?? undefined,
+    defaultPrintCopies: sr.defaultPrintCopies ?? 2,
+    duplicateCopiesDetected: sr.duplicateCopiesDetected ?? 1,
+    vendorRecordId: sr.vendorRecordId ?? undefined,
+    extendedMetadata: sr.extendedMetadata ?? undefined,
     originalExtracted: sr.originalExtracted ?? undefined,
     familyKey: sr.familyKey ?? undefined,
     missingFields: sr.missingFields ?? [],
@@ -148,10 +156,13 @@ export async function PATCH(
     }
 
     const validation = validateStickerMetadataPatch(rawBody);
-    if (!validation.ok) {
-      throw new ApiError(422, validation.formError ?? "Validation failed", {
-        fieldErrors: validation.errors,
-      });
+    const extValidation = validateExtendedStickerPatch(rawBody);
+    if (!validation.ok || !extValidation.ok) {
+      throw new ApiError(
+        422,
+        validation.formError ?? "Validation failed",
+        { fieldErrors: { ...validation.errors, ...extValidation.errors } }
+      );
     }
 
     const result = await db.transaction(async (tx) => {
@@ -215,6 +226,15 @@ export async function PATCH(
         commonName: sr.commonName ?? null,
         netQuantity: sr.netQuantity ?? null,
         dimensions: sr.dimensions ?? null,
+        colorVariant: sr.colorVariant ?? null,
+        sizeVariant: sr.sizeVariant ?? null,
+        manufacturerName: sr.manufacturerName ?? null,
+        manufacturingMonthYear: sr.manufacturingMonthYear ?? null,
+        packagedBy: sr.packagedBy ?? null,
+        marketedBy: sr.marketedBy ?? null,
+        countryOfOrigin: sr.countryOfOrigin ?? null,
+        bisCertificationUrl: sr.bisCertificationUrl ?? null,
+        batchNumber: sr.batchNumber ?? null,
         mrp: sr.mrp ? Number(sr.mrp) : null,
         customerCareDetails: sr.customerCare ?? null,
         cmlNumber: sr.cmlNumber ?? null,
@@ -230,7 +250,7 @@ export async function PATCH(
       };
 
       const recordDiff = (
-        fieldName: StickerMetadataFieldKey,
+        fieldName: string,
         prevVal: string | null,
         nextVal: string | null
       ) => {
@@ -313,6 +333,32 @@ export async function PATCH(
         const prevVal = sr[key] ?? null;
         updateSet[key] = nextVal;
         recordDiff(key, prevVal, nextVal);
+      }
+
+      const ext = extValidation.values;
+      const extTextKeys = [
+        "colorVariant",
+        "sizeVariant",
+        "manufacturerName",
+        "manufacturingMonthYear",
+        "packagedBy",
+        "marketedBy",
+        "countryOfOrigin",
+        "bisCertificationUrl",
+        "batchNumber",
+      ] as const;
+      for (const key of extTextKeys) {
+        if (!(key in ext)) continue;
+        const nextVal = ext[key] ?? null;
+        const prevVal = sr[key] ?? null;
+        updateSet[key] = nextVal;
+        recordDiff(key, prevVal, nextVal);
+      }
+      if ("defaultPrintCopies" in ext && ext.defaultPrintCopies != null) {
+        const prevVal = String(sr.defaultPrintCopies ?? 2);
+        const nextVal = String(ext.defaultPrintCopies);
+        updateSet.defaultPrintCopies = ext.defaultPrintCopies;
+        recordDiff("defaultPrintCopies", prevVal, nextVal);
       }
 
       const effectiveSnapshot = {

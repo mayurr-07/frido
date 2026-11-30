@@ -107,6 +107,31 @@ export const stickerDocuments = pgTable(
   (t) => [index("sticker_documents_filename_idx").on(t.filename)]
 );
 
+export const vendorCmlRecords = pgTable(
+  "vendor_cml_records",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    serialNo: integer("serial_no").notNull(),
+    vendorName: text("vendor_name").notNull(),
+    cmlNumber: text("cml_number"),
+    complianceType: text("compliance_type"),
+    isStandard: text("is_standard"),
+    complianceYear: text("compliance_year"),
+    complianceCategory: text("compliance_category"),
+    sourceLabel: text("source_label").notNull().default("vendor_cml_table"),
+    verificationStatus: text("verification_status").notNull().default("verified"),
+    verificationNote: text("verification_note"),
+    rawRow: jsonb("raw_row").$type<Record<string, string>>().notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("vendor_cml_source_serial_unique").on(t.sourceLabel, t.serialNo),
+    index("vendor_cml_vendor_name_idx").on(t.vendorName),
+    index("vendor_cml_number_idx").on(t.cmlNumber),
+  ]
+);
+
 export const stickerReferences = pgTable(
   "sticker_references",
   {
@@ -123,6 +148,7 @@ export const stickerReferences = pgTable(
     batchNumber: text("batch_number"),
     packagedBy: text("packaged_by"),
     marketedBy: text("marketed_by"),
+    manufacturerName: text("manufacturer_name"),
     countryOfOrigin: text("country_of_origin"),
     mrp: numeric("mrp", { precision: 12, scale: 2 }),
     customerCare: text("customer_care"),
@@ -131,9 +157,21 @@ export const stickerReferences = pgTable(
     category: text("category"),
     cmlNumber: text("cml_number"),
     isStandard: text("is_standard"),
+    bisCertificationUrl: text("bis_certification_url"),
     complianceType: text("compliance_type"),
     complianceYear: text("compliance_year"),
     complianceCategory: text("compliance_category"),
+    sourcePage: integer("source_page"),
+    extractionSequence: integer("extraction_sequence"),
+    defaultPrintCopies: integer("default_print_copies").notNull().default(2),
+    duplicateCopiesDetected: integer("duplicate_copies_detected").notNull().default(1),
+    vendorRecordId: uuid("vendor_record_id").references(() => vendorCmlRecords.id, {
+      onDelete: "set null",
+    }),
+    extendedMetadata: jsonb("extended_metadata")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
     originalExtracted: jsonb("original_extracted").$type<Record<string, string | number | null>>(),
     missingFields: jsonb("missing_fields").$type<string[]>().notNull().default([]),
     extractionStatus: extractionStatusEnum("extraction_status")
@@ -147,6 +185,7 @@ export const stickerReferences = pgTable(
   (t) => [
     index("sticker_refs_identifier_idx").on(t.stickerIdentifier),
     index("sticker_refs_document_idx").on(t.documentId),
+    index("sticker_refs_vendor_idx").on(t.vendorRecordId),
   ]
 );
 
@@ -355,10 +394,18 @@ export const stickerDocumentRelations = relations(stickerDocuments, ({ many }) =
   references: many(stickerReferences),
 }));
 
+export const vendorCmlRelations = relations(vendorCmlRecords, ({ many }) => ({
+  stickers: many(stickerReferences),
+}));
+
 export const stickerReferenceRelations = relations(stickerReferences, ({ one }) => ({
   document: one(stickerDocuments, {
     fields: [stickerReferences.documentId],
     references: [stickerDocuments.id],
+  }),
+  vendor: one(vendorCmlRecords, {
+    fields: [stickerReferences.vendorRecordId],
+    references: [vendorCmlRecords.id],
   }),
 }));
 
@@ -477,6 +524,7 @@ export const attributeEditHistory = pgTable(
 );
 
 export type UserRow = typeof users.$inferSelect;
+export type VendorCmlRecordRow = typeof vendorCmlRecords.$inferSelect;
 export type StickerDocumentRow = typeof stickerDocuments.$inferSelect;
 export type StickerReferenceRow = typeof stickerReferences.$inferSelect;
 export type CsvBatchRow = typeof csvBatches.$inferSelect;

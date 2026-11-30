@@ -549,3 +549,58 @@ export function validateStickerMetadataPatch(
   };
 }
 
+export interface ExtendedStickerFieldValues {
+  colorVariant?: string | null;
+  sizeVariant?: string | null;
+  manufacturerName?: string | null;
+  manufacturingMonthYear?: string | null;
+  packagedBy?: string | null;
+  marketedBy?: string | null;
+  countryOfOrigin?: string | null;
+  bisCertificationUrl?: string | null;
+  batchNumber?: string | null;
+  defaultPrintCopies?: number | null;
+}
+
+export function validateExtendedStickerPatch(rawBody: Record<string, unknown>): {
+  ok: boolean;
+  values: ExtendedStickerFieldValues;
+  errors: Record<string, string>;
+} {
+  const values: ExtendedStickerFieldValues = {};
+  const errors: Record<string, string> = {};
+
+  const textLimits: Array<[keyof Omit<ExtendedStickerFieldValues, "defaultPrintCopies">, number, string]> = [
+    ["colorVariant", 120, "Colour"],
+    ["sizeVariant", 120, "Size Variant"],
+    ["manufacturerName", 200, "Name of the Manufacturer"],
+    ["manufacturingMonthYear", 120, "Month / Year of Manufacturing"],
+    ["packagedBy", 500, "Packaged By"],
+    ["marketedBy", 500, "Packaged & Marketed By"],
+    ["countryOfOrigin", 120, "Country of Origin"],
+    ["bisCertificationUrl", 200, "BIS Certification URL"],
+    ["batchNumber", 120, "Batch Number"],
+  ];
+
+  for (const [key, maxLen, label] of textLimits) {
+    if (!(key in rawBody)) continue;
+    const val = normalizeOptionalText(rawBody[key]);
+    if (val && val.length > maxLen) {
+      errors[key] = `${label} must be ${maxLen} characters or fewer`;
+    } else {
+      values[key] = val;
+    }
+  }
+
+  if ("defaultPrintCopies" in rawBody) {
+    const n = Number(rawBody.defaultPrintCopies);
+    if (!Number.isInteger(n) || n < 1 || n > 100) {
+      errors.defaultPrintCopies = "Default print copies must be an integer between 1 and 100";
+    } else {
+      values.defaultPrintCopies = n;
+    }
+  }
+
+  return { ok: Object.keys(errors).length === 0, values, errors };
+}
+

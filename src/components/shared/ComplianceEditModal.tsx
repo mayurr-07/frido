@@ -22,6 +22,7 @@ import {
   type StickerMetadataSection,
   type StickerMetadataValues,
   validateCompliancePatch,
+  validateExtendedStickerPatch,
   validateStickerMetadataPatch,
 } from "@/lib/compliance";
 import { useFridoStore } from "@/context/FridoStoreContext";
@@ -40,6 +41,15 @@ interface HistoryEntry {
 type ModalInitialValues = ComplianceAttributes &
   StickerMetadataValues & {
     customerCare?: string | null;
+    colorVariant?: string | null;
+    sizeVariant?: string | null;
+    manufacturerName?: string | null;
+    manufacturingMonthYear?: string | null;
+    packagedBy?: string | null;
+    marketedBy?: string | null;
+    countryOfOrigin?: string | null;
+    bisCertificationUrl?: string | null;
+    defaultPrintCopies?: number | null;
   };
 
 interface ComplianceEditModalProps {
@@ -69,7 +79,7 @@ function toStickerFormValues(
   values?: ModalInitialValues | null,
   fallbackIdentifier = "",
   fallbackTitle = ""
-): Record<StickerMetadataFieldKey, string> {
+): Record<string, string> {
   return {
     stickerIdentifier: values?.stickerIdentifier ?? fallbackIdentifier,
     productName: values?.productName ?? fallbackTitle,
@@ -86,6 +96,18 @@ function toStickerFormValues(
     complianceType: values?.complianceType ?? "",
     complianceYear: values?.complianceYear ?? "",
     complianceCategory: values?.complianceCategory ?? "",
+    colorVariant: values?.colorVariant ?? "",
+    sizeVariant: values?.sizeVariant ?? "",
+    manufacturerName: values?.manufacturerName ?? "",
+    manufacturingMonthYear: values?.manufacturingMonthYear ?? "",
+    packagedBy: values?.packagedBy ?? values?.marketedBy ?? "",
+    marketedBy: values?.marketedBy ?? "",
+    countryOfOrigin: values?.countryOfOrigin ?? "",
+    bisCertificationUrl: values?.bisCertificationUrl ?? "",
+    defaultPrintCopies:
+      values?.defaultPrintCopies !== undefined && values?.defaultPrintCopies !== null
+        ? String(values.defaultPrintCopies)
+        : "2",
   };
 }
 
@@ -203,10 +225,29 @@ function ComplianceEditModalDialog({
     const validation = isStickerMode
       ? validateStickerMetadataPatch(form)
       : validateCompliancePatch(form);
+    const extValidation = isStickerMode
+      ? validateExtendedStickerPatch({
+          colorVariant: form.colorVariant,
+          sizeVariant: form.sizeVariant,
+          manufacturerName: form.manufacturerName,
+          manufacturingMonthYear: form.manufacturingMonthYear,
+          packagedBy: form.packagedBy,
+          marketedBy: form.marketedBy,
+          countryOfOrigin: form.countryOfOrigin,
+          bisCertificationUrl: form.bisCertificationUrl,
+          defaultPrintCopies: form.defaultPrintCopies,
+        })
+      : { ok: true, values: {}, errors: {} };
 
-    if (!validation.ok) {
-      setFieldErrors(validation.errors as Record<string, string>);
-      setFormError(validation.formError ?? "Please correct validation errors.");
+    if (!validation.ok || !extValidation.ok) {
+      setFieldErrors({
+        ...(validation.errors as Record<string, string>),
+        ...extValidation.errors,
+      });
+      setFormError(
+        ("formError" in validation ? validation.formError : undefined) ??
+          "Please correct validation errors."
+      );
       return;
     }
 
@@ -215,7 +256,7 @@ function ComplianceEditModalDialog({
       const res = await fetch(endpoint, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(validation.values),
+        body: JSON.stringify({ ...validation.values, ...extValidation.values }),
       });
       const payload = (await res.json().catch(() => null)) as {
         ok?: boolean;
@@ -503,6 +544,73 @@ function ComplianceEditModalDialog({
                   </div>
                 );
               })}
+
+              {/* Extended Label & Source Fields */}
+              <div className="space-y-3 rounded-xl border border-[#EAEAE7] bg-[#FAFAF8]/60 p-4">
+                <p className="text-[11px] font-semibold tracking-wider text-[#666666] uppercase">
+                  Manufacturer, Variant &amp; Label Details
+                </p>
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  {[
+                    { key: "colorVariant", label: "Colour", placeholder: "e.g. Charcoal Black" },
+                    { key: "sizeVariant", label: "Size Variant", placeholder: "e.g. 3 UK" },
+                    { key: "manufacturerName", label: "Name of the Manufacturer", placeholder: "e.g. Comfort Footwear" },
+                    { key: "manufacturingMonthYear", label: "Month / Year of Manufacturing", placeholder: "e.g. Nov-26 (FR-CCASS-1126)" },
+                    { key: "countryOfOrigin", label: "Country of Origin", placeholder: "e.g. India" },
+                    { key: "bisCertificationUrl", label: "BIS Certification Website", placeholder: "e.g. www.bis.gov.in" },
+                  ].map((field) => (
+                    <div key={field.key}>
+                      <label htmlFor={`sticker-ext-${field.key}`} className="text-xs font-medium text-[#171717]">
+                        {field.label}
+                      </label>
+                      <input
+                        id={`sticker-ext-${field.key}`}
+                        type="text"
+                        readOnly={!isAdmin}
+                        disabled={!isAdmin || saving}
+                        value={form[field.key] ?? ""}
+                        onChange={(e) => updateInput(field.key, e.target.value)}
+                        placeholder={field.placeholder}
+                        className="mt-1 w-full rounded-xl border border-[#DCDCD7] bg-white px-3 py-2 text-sm text-[#171717] outline-none focus:border-[#171717] disabled:bg-[#F5F5F2] disabled:text-[#666666]"
+                      />
+                      {fieldErrors[field.key] && (
+                        <p className="mt-1 text-[11px] text-[#B93838]">{fieldErrors[field.key]}</p>
+                      )}
+                    </div>
+                  ))}
+                  <div>
+                    <label htmlFor="sticker-ext-defaultPrintCopies" className="text-xs font-medium text-[#171717]">
+                      Default Print Copies / Page
+                    </label>
+                    <input
+                      id="sticker-ext-defaultPrintCopies"
+                      type="number"
+                      min={1}
+                      max={100}
+                      readOnly={!isAdmin}
+                      disabled={!isAdmin || saving}
+                      value={form.defaultPrintCopies ?? "2"}
+                      onChange={(e) => updateInput("defaultPrintCopies", e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-[#DCDCD7] bg-white px-3 py-2 text-sm text-[#171717] tabular-nums outline-none focus:border-[#171717] disabled:bg-[#F5F5F2]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label htmlFor="sticker-ext-packagedBy" className="text-xs font-medium text-[#171717]">
+                      Packaged and Marketed by (Company &amp; Address)
+                    </label>
+                    <textarea
+                      id="sticker-ext-packagedBy"
+                      rows={2}
+                      readOnly={!isAdmin}
+                      disabled={!isAdmin || saving}
+                      value={form.packagedBy ?? ""}
+                      onChange={(e) => updateInput("packagedBy", e.target.value)}
+                      placeholder="Arcatron Mobility Pvt Ltd..."
+                      className="mt-1 w-full rounded-xl border border-[#DCDCD7] bg-white px-3 py-2 text-sm text-[#171717] outline-none focus:border-[#171717] disabled:bg-[#F5F5F2]"
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

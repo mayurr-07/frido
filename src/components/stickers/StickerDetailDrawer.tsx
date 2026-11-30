@@ -2,11 +2,12 @@
 
 import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, FileText, Info, Pencil, X } from "lucide-react";
+import { AlertTriangle, FileText, Info, Pencil, Printer, X } from "lucide-react";
 import type { StickerReference } from "@/types/frido";
 import { ExtractionStatusBadge } from "@/components/shared/StatusBadge";
-import { FridoLogo } from "@/components/shared/FridoLogo";
 import { ComplianceEditModal } from "@/components/shared/ComplianceEditModal";
+import { OfficialStickerCard } from "./OfficialStickerCard";
+import { StickerPrintModal } from "./StickerPrintModal";
 import { useFridoStore } from "@/context/FridoStoreContext";
 import { formatCurrency, formatDateTime } from "@/lib/utils";
 
@@ -20,15 +21,19 @@ export function StickerDetailDrawer({ sticker, onClose, onUpdated }: StickerDeta
   const { user } = useFridoStore();
   const isAdmin = user?.role === "super_admin";
   const [editOpen, setEditOpen] = useState(false);
+  const [printOpen, setPrintOpen] = useState(false);
+  const [previewMode, setPreviewMode] = useState<"updated" | "original">("updated");
 
   useEffect(() => {
     if (!sticker) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !editOpen) onClose();
+      if (e.key === "Escape" && !editOpen && !printOpen) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sticker, editOpen, onClose]);
+  }, [sticker, editOpen, printOpen, onClose]);
+
+  const hasOriginalSnapshot = Boolean(sticker?.originalExtracted);
 
   const extractedFields: Array<{ key: string; label: string; value?: string }> = sticker
     ? [
@@ -36,21 +41,58 @@ export function StickerDetailDrawer({ sticker, onClose, onUpdated }: StickerDeta
         { key: "productName", label: "Product Name", value: sticker.productName },
         { key: "commonName", label: "Common Name", value: sticker.commonName ?? "Not set" },
         { key: "netQuantity", label: "Net Quantity", value: sticker.netQuantity ?? "Not set" },
-        ...(sticker.colorVariant ? [{ key: "colorVariant", label: "Color Variant", value: sticker.colorVariant }] : []),
-        ...(sticker.sizeVariant ? [{ key: "sizeVariant", label: "Size Variant", value: sticker.sizeVariant }] : []),
-        { key: "dimensions", label: "Dimensions", value: sticker.dimensions ?? "Not set" },
+        { key: "colorVariant", label: "Colour", value: sticker.colorVariant ?? "Not set" },
+        { key: "sizeVariant", label: "Size Variant", value: sticker.sizeVariant ?? "Not set" },
+        { key: "dimensions", label: "Size / Dimensions", value: sticker.dimensions ?? "Not set" },
+        {
+          key: "manufacturerName",
+          label: "Name of the Manufacturer",
+          value: sticker.manufacturerName ?? "Not set",
+        },
+        {
+          key: "manufacturingMonthYear",
+          label: "Month / Year of Manufacturing",
+          value: sticker.manufacturingMonthYear ?? "Not set",
+        },
         {
           key: "mrp",
           label: "MRP (Incl. of all taxes)",
           value: sticker.mrp !== undefined ? formatCurrency(sticker.mrp) : "Not set",
         },
-        ...(sticker.marketedBy ? [{ key: "marketedBy", label: "Manufactured & Marketed By", value: sticker.marketedBy }] : []),
-        { key: "customerCareDetails", label: "Customer Care", value: sticker.customerCareDetails ?? "Not set" },
+        {
+          key: "packagedBy",
+          label: "Packaged & Marketed By",
+          value: sticker.packagedBy ?? sticker.marketedBy ?? "Not set",
+        },
+        {
+          key: "countryOfOrigin",
+          label: "Country of Origin",
+          value: sticker.countryOfOrigin ?? "Not set",
+        },
+        {
+          key: "customerCareDetails",
+          label: "Customer Care",
+          value: sticker.customerCareDetails ?? "Not set",
+        },
         { key: "cmlNumber", label: "CML Number", value: sticker.cmlNumber ?? "Not set" },
         { key: "isStandard", label: "IS Standard", value: sticker.isStandard ?? "Not set" },
+        {
+          key: "bisCertificationUrl",
+          label: "BIS Certification Website",
+          value: sticker.bisCertificationUrl ?? "Not set",
+        },
         { key: "complianceType", label: "Type", value: sticker.complianceType ?? "Not set" },
         { key: "complianceYear", label: "Year", value: sticker.complianceYear ?? "Not set" },
         { key: "complianceCategory", label: "Category", value: sticker.complianceCategory ?? "Not set" },
+        ...(sticker.sourcePage !== undefined
+          ? [
+              {
+                key: "sourceTrace",
+                label: "Source Traceability",
+                value: `Page ${sticker.sourcePage} · Seq #${sticker.extractionSequence ?? 1} · ${sticker.duplicateCopiesDetected ?? 1} copy/page extracted (default print: ${sticker.defaultPrintCopies ?? 2})`,
+              },
+            ]
+          : []),
       ]
     : [];
 
@@ -78,7 +120,7 @@ export function StickerDetailDrawer({ sticker, onClose, onUpdated }: StickerDeta
               animate={{ x: 0 }}
               exit={{ x: "100%" }}
               transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-              className="relative z-10 flex h-full w-full max-w-xl flex-col border-l border-[#EAEAE7] bg-white shadow-2xl"
+              className="relative z-10 flex h-full w-full max-w-2xl flex-col border-l border-[#EAEAE7] bg-white shadow-2xl"
             >
               {/* Header */}
               <div className="flex items-start justify-between gap-3 border-b border-[#EAEAE7] bg-[#FAFAF8] px-5 py-4 sm:px-6">
@@ -88,6 +130,11 @@ export function StickerDetailDrawer({ sticker, onClose, onUpdated }: StickerDeta
                       {sticker.stickerIdentifier}
                     </span>
                     <ExtractionStatusBadge status={sticker.extractionStatus} />
+                    {sticker.sourcePage !== undefined && (
+                      <span className="rounded-full border border-[#EAEAE7] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#525252]">
+                        Page {sticker.sourcePage} · Seq {sticker.extractionSequence ?? 1}
+                      </span>
+                    )}
                   </div>
                   <h2
                     id="sticker-drawer-title"
@@ -99,14 +146,24 @@ export function StickerDetailDrawer({ sticker, onClose, onUpdated }: StickerDeta
                     {sticker.documentName}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Close sticker drawer"
-                  className="rounded-lg p-1.5 text-[#666666] hover:bg-[#EAEAE7] hover:text-[#171717]"
-                >
-                  <X className="h-4.5 w-4.5" />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPrintOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-[9px] bg-[#171717] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#080808]"
+                  >
+                    <Printer className="h-3.5 w-3.5 text-[#FCD10C]" />
+                    Print Copies
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    aria-label="Close sticker drawer"
+                    className="rounded-lg p-1.5 text-[#666666] hover:bg-[#EAEAE7] hover:text-[#171717]"
+                  >
+                    <X className="h-4.5 w-4.5" />
+                  </button>
+                </div>
               </div>
 
               {/* Content */}
@@ -121,79 +178,46 @@ export function StickerDetailDrawer({ sticker, onClose, onUpdated }: StickerDeta
                   </div>
                 )}
 
-                {/* Simulated Word Document Prize-Sticker Preview */}
+                {/* Authentic Word Document Sticker Preview with Original vs Updated toggle */}
                 <div>
-                  <div className="mb-2 flex items-center justify-between">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-xs font-semibold tracking-wide text-[#666666] uppercase">
-                      Prize Sticker Reference Preview (.docx)
+                      Official Sticker Layout Preview
                     </h3>
-                    <span className="text-[11px] text-[#929292]">
-                      DOCX Layout Preview
-                    </span>
+                    {hasOriginalSnapshot && (
+                      <div className="inline-flex rounded-lg border border-[#EAEAE7] bg-[#FAFAF8] p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewMode("updated")}
+                          className={[
+                            "rounded-md px-2.5 py-1 font-medium transition-colors",
+                            previewMode === "updated"
+                              ? "bg-white text-[#171717] shadow-2xs"
+                              : "text-[#666666] hover:text-[#171717]",
+                          ].join(" ")}
+                        >
+                          Updated Sticker
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewMode("original")}
+                          className={[
+                            "rounded-md px-2.5 py-1 font-medium transition-colors",
+                            previewMode === "original"
+                              ? "bg-white text-[#171717] shadow-2xs"
+                              : "text-[#666666] hover:text-[#171717]",
+                          ].join(" ")}
+                        >
+                          Original Extracted
+                        </button>
+                      </div>
+                    )}
                   </div>
 
-                  <div className="rounded-2xl border-2 border-[#171717] bg-white p-5 shadow-xs">
-                    <div className="flex items-center justify-between border-b border-[#EAEAE7] pb-3">
-                      <div className="flex h-8 w-11 items-center justify-center rounded-lg bg-[#FCD10C] px-1.5">
-                        <FridoLogo variant="wordmark" height={14} />
-                      </div>
-                      <span className="font-mono text-[11px] font-semibold text-[#171717]">
-                        REF: {sticker.stickerIdentifier}
-                      </span>
-                    </div>
-
-                    <div className="mt-4 space-y-2 text-xs">
-                      <p className="text-sm font-bold text-[#171717]">
-                        {sticker.productName}
-                      </p>
-                      {sticker.commonName && (
-                        <p className="text-[#666666]">
-                          Common / Generic Name:{" "}
-                          <strong className="font-medium text-[#171717]">
-                            {sticker.commonName}
-                          </strong>
-                        </p>
-                      )}
-                      <div className="grid grid-cols-2 gap-2 border-y border-[#EAEAE7] py-2.5">
-                        {sticker.netQuantity && (
-                          <div>
-                            <span className="text-[10.5px] text-[#929292]">Net Quantity</span>
-                            <p className="font-semibold text-[#171717]">
-                              {sticker.netQuantity}
-                            </p>
-                          </div>
-                        )}
-                        <div>
-                          <span className="text-[10.5px] text-[#929292]">
-                            MRP (Incl. of all taxes)
-                          </span>
-                          <p className="font-bold text-[#171717] tabular-nums">
-                            {sticker.mrp !== undefined
-                              ? formatCurrency(sticker.mrp)
-                              : "MISSING IN DOCX"}
-                          </p>
-                        </div>
-                      </div>
-                      {sticker.dimensions && (
-                        <p className="text-[11px] text-[#666666]">
-                          Dimensions:{" "}
-                          <span className="font-medium text-[#171717]">
-                            {sticker.dimensions}
-                          </span>
-                        </p>
-                      )}
-                      {sticker.marketedBy && (
-                        <p className="text-[11px] leading-relaxed text-[#666666]">
-                          Mfg &amp; Mktd By: {sticker.marketedBy}
-                        </p>
-                      )}
-                      {sticker.customerCareDetails && (
-                        <p className="whitespace-pre-line text-[11px] text-[#666666]">
-                          {sticker.customerCareDetails}
-                        </p>
-                      )}
-                    </div>
-                  </div>
+                  <OfficialStickerCard
+                    sticker={sticker}
+                    useOriginal={previewMode === "original" && hasOriginalSnapshot}
+                  />
                 </div>
 
                 {/* Extracted Field Viewer */}
@@ -209,7 +233,7 @@ export function StickerDetailDrawer({ sticker, onClose, onUpdated }: StickerDeta
                         className="inline-flex items-center gap-1 rounded-lg border border-[#DCDCD7] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#171717] hover:bg-[#F5F5F2]"
                       >
                         <Pencil className="h-3 w-3" />
-                        Edit Metadata
+                        Edit Sticker Metadata
                       </button>
                     )}
                   </div>
@@ -227,7 +251,9 @@ export function StickerDetailDrawer({ sticker, onClose, onUpdated }: StickerDeta
                             field.key === "stickerIdentifier" || field.key === "cmlNumber" || field.key === "isStandard"
                               ? "font-mono"
                               : "",
-                            field.key === "customerCareDetails" ? "whitespace-pre-line" : "",
+                            field.key === "customerCareDetails" || field.key === "packagedBy"
+                              ? "whitespace-pre-line"
+                              : "",
                           ]
                             .filter(Boolean)
                             .join(" ")}
@@ -242,8 +268,7 @@ export function StickerDetailDrawer({ sticker, onClose, onUpdated }: StickerDeta
                 <div className="flex items-start gap-2 rounded-xl border border-[#EAEAE7] bg-[#FAFAF8] p-3 text-[11px] text-[#666666]">
                   <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#929292]" />
                   <span>
-                    Last indexed {formatDateTime(sticker.lastUpdated)}. Permanent Word
-                    documents are stored centrally; metadata updates never modify the original `.docx` file.
+                    Last indexed {formatDateTime(sticker.lastUpdated)}. Edits update only this specific variant ({sticker.stickerIdentifier}) and preserve original extracted values.
                   </span>
                 </div>
               </div>
@@ -254,13 +279,23 @@ export function StickerDetailDrawer({ sticker, onClose, onUpdated }: StickerDeta
                   <FileText className="h-3.5 w-3.5" />
                   Permanent Reference Document
                 </span>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="rounded-[9px] bg-[#171717] px-4 py-2 text-xs font-semibold text-white hover:bg-[#080808]"
-                >
-                  Done
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPrintOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-[9px] border border-[#DCDCD7] bg-white px-3.5 py-2 text-xs font-semibold text-[#171717] hover:bg-[#F5F5F2]"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    Print
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="rounded-[9px] bg-[#171717] px-4 py-2 text-xs font-semibold text-white hover:bg-[#080808]"
+                  >
+                    Done
+                  </button>
+                </div>
               </div>
             </motion.aside>
           </div>
@@ -288,10 +323,27 @@ export function StickerDetailDrawer({ sticker, onClose, onUpdated }: StickerDeta
             complianceType: sticker.complianceType ?? null,
             complianceYear: sticker.complianceYear ?? null,
             complianceCategory: sticker.complianceCategory ?? null,
+            colorVariant: sticker.colorVariant ?? null,
+            sizeVariant: sticker.sizeVariant ?? null,
+            manufacturerName: sticker.manufacturerName ?? null,
+            manufacturingMonthYear: sticker.manufacturingMonthYear ?? null,
+            packagedBy: sticker.packagedBy ?? sticker.marketedBy ?? null,
+            countryOfOrigin: sticker.countryOfOrigin ?? null,
+            bisCertificationUrl: sticker.bisCertificationUrl ?? null,
+            defaultPrintCopies: sticker.defaultPrintCopies ?? 2,
           }}
           onSaved={(updated) => {
             onUpdated?.(updated as unknown as StickerReference);
           }}
+        />
+      )}
+
+      {sticker && (
+        <StickerPrintModal
+          open={printOpen}
+          onClose={() => setPrintOpen(false)}
+          items={[{ sticker, copies: sticker.defaultPrintCopies ?? 2 }]}
+          title={`Print ${sticker.stickerIdentifier}`}
         />
       )}
     </>
