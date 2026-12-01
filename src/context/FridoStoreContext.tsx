@@ -419,10 +419,11 @@ export function FridoStoreProvider({ children }: { children: React.ReactNode }) 
   const createReport = useCallback(
     async (batchId: string, reportType: ReportType) => {
       try {
-        const report = await callApi<Report>("/api/reports", {
+        const response = await callApi<{ ok?: boolean; report?: Report } | Report>("/api/reports", {
           method: "POST",
           body: JSON.stringify({ batchId, reportType }),
         });
+        const report = "report" in response && response.report ? response.report : (response as Report);
         await refresh();
         pushToast({ title: `Report ${report.id} generated`, description: "A real PDF is available for download.", variant: "success" });
         return report;

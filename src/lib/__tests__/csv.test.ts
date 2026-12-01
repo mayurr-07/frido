@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { CsvStructureError, buildErrorReportCsv, parseItemMasterCsv } from "@/lib/csv";
+import {
+  CsvStructureError,
+  buildErrorReportCsv,
+  escapeCsvCell,
+  parseItemMasterCsv,
+  sanitizeCsvFormula,
+} from "@/lib/csv";
 
 const HEADER =
   "Product Code,Name,Description,Brand,Color,Size,MRP,Scan Identifier,Catalog Category Full Name,Extra Column";
@@ -78,5 +84,18 @@ describe("parseItemMasterCsv", () => {
     expect(report).toContain("Row Number");
     expect(report).toContain("FRD-1");
     expect(report).toContain("Invalid numeric");
+  });
+
+  it("neutralizes spreadsheet formula triggers while preserving valid negative decimals (SEC-04)", () => {
+    expect(escapeCsvCell("=CMD|' /C calc'!A0")).toBe("'=CMD|' /C calc'!A0");
+    expect(escapeCsvCell("+1+1")).toBe("'+1+1");
+    expect(escapeCsvCell("@SUM(1,2)")).toBe("\"'@SUM(1,2)\"");
+    expect(escapeCsvCell("-@SUM(1,1)")).toBe('"\'-@SUM(1,1)"');
+    expect(escapeCsvCell("\t=1")).toBe("'\t=1");
+    expect(escapeCsvCell("\r=1")).toBe('"\'\r=1"');
+    expect(escapeCsvCell("semi;colon")).toBe('"semi;colon"');
+    expect(escapeCsvCell("-12.50")).toBe("-12.50");
+    expect(escapeCsvCell(-42)).toBe("-42");
+    expect(sanitizeCsvFormula("normal text")).toBe("normal text");
   });
 });

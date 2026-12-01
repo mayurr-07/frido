@@ -184,16 +184,16 @@ export async function generateReportPdf(input: ReportPdfInput): Promise<Uint8Arr
     color: COLORS.charcoal,
   });
 
-  const metaLine1 = `${input.reportCode}  ·  Batch ${input.batch.batchCode}`;
-  const metaLine2 = `Generated ${formatDate(input.generatedAt)} by ${input.generatedByName}`;
-  page.drawText(sanitize(metaLine1), {
+  const metaLine1 = sanitize(`${input.reportCode}  ·  Batch ${input.batch.batchCode}`);
+  const metaLine2 = sanitize(`Generated ${formatDate(input.generatedAt)} by ${input.generatedByName}`);
+  page.drawText(metaLine1, {
     x: PAGE_WIDTH - MARGIN - font.widthOfTextAtSize(metaLine1, 8),
     y: cursorY - 16,
     size: 8,
     font,
     color: COLORS.muted,
   });
-  page.drawText(sanitize(metaLine2), {
+  page.drawText(metaLine2, {
     x: PAGE_WIDTH - MARGIN - font.widthOfTextAtSize(metaLine2, 8),
     y: cursorY - 28,
     size: 8,

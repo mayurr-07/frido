@@ -93,20 +93,39 @@ export default function StickerLibraryPage() {
     };
   }, []);
 
+  const isAdmin = user?.role === "super_admin";
+
   const handleDeleteTemplate = useCallback(async (id: string) => {
     if (!confirm("Delete this custom sticker template? This cannot be undone.")) return;
     try {
-      await fetch(`/api/stickers/custom/${id}`, { method: "DELETE" });
+      const res = await fetch(`/api/stickers/custom/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        pushToast({
+          title: "Could not delete template",
+          description: data?.error ?? `HTTP ${res.status}`,
+          variant: "warning",
+        });
+        return;
+      }
       setCustomTemplates((prev) => prev.filter((t) => t.id !== id));
     } catch { }
-  }, []);
+  }, [pushToast]);
 
   const handleDuplicateTemplate = useCallback(async (tpl: CustomTemplate) => {
     try {
       const res = await fetch(`/api/stickers/custom/${encodeURIComponent(tpl.id)}/duplicate`, {
         method: "POST",
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        pushToast({
+          title: "Could not duplicate template",
+          description: data?.error ?? `HTTP ${res.status}`,
+          variant: "warning",
+        });
+        return;
+      }
       const data = (await res.json()) as { template: CustomTemplate };
       setCustomTemplates((prev) => [data.template, ...prev]);
       pushToast({
@@ -651,16 +670,20 @@ export default function StickerLibraryPage() {
         <div className="flex items-center justify-between border-b border-[#EAEAE7] px-5 py-3.5">
           <div>
             <h2 className="text-sm font-semibold text-[#171717]">My Created Stickers</h2>
-            <p className="text-xs text-[#666666]">Custom sticker templates you have designed</p>
+            <p className="text-xs text-[#666666]">
+              {isAdmin ? "Custom sticker templates you have designed" : "Published custom sticker templates"}
+            </p>
           </div>
-          <button
-            type="button"
-            onClick={() => { setCreateEditorOpen(true); setEditingTemplate(null); }}
-            className="inline-flex items-center gap-1.5 rounded-[9px] bg-[#FCD10C] px-3.5 py-2 text-xs font-semibold text-[#171717] transition-colors hover:bg-[#f0c40a]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Create New Sticker
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => { setCreateEditorOpen(true); setEditingTemplate(null); }}
+              className="inline-flex items-center gap-1.5 rounded-[9px] bg-[#FCD10C] px-3.5 py-2 text-xs font-semibold text-[#171717] transition-colors hover:bg-[#f0c40a]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Create New Sticker
+            </button>
+          )}
         </div>
 
         {templatesLoading ? (
@@ -671,17 +694,23 @@ export default function StickerLibraryPage() {
           <div className="p-6">
             <EmptyState
               icon={Fingerprint}
-              title="No custom sticker templates yet"
-              description="Create your first template using the editor. Templates can be used to generate branded price stickers for any product."
+              title={isAdmin ? "No custom sticker templates yet" : "No published custom sticker templates"}
+              description={
+                isAdmin
+                  ? "Create your first template using the editor. Templates can be used to generate branded price stickers for any product."
+                  : "Published custom templates created by administrators will appear here."
+              }
               action={
-                <button
-                  type="button"
-                  onClick={() => { setCreateEditorOpen(true); setEditingTemplate(null); }}
-                  className="inline-flex items-center gap-1.5 rounded-[9px] bg-[#FCD10C] px-4 py-2 text-xs font-semibold text-[#171717] hover:bg-[#f0c40a]"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Create New Sticker
-                </button>
+                isAdmin ? (
+                  <button
+                    type="button"
+                    onClick={() => { setCreateEditorOpen(true); setEditingTemplate(null); }}
+                    className="inline-flex items-center gap-1.5 rounded-[9px] bg-[#FCD10C] px-4 py-2 text-xs font-semibold text-[#171717] hover:bg-[#f0c40a]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Create New Sticker
+                  </button>
+                ) : undefined
               }
             />
           </div>
@@ -694,7 +723,7 @@ export default function StickerLibraryPage() {
                   <th className="px-4 py-3 font-semibold">Dimensions</th>
                   <th className="px-4 py-3 font-semibold">Fields</th>
                   <th className="px-4 py-3 font-semibold">Created</th>
-                  <th className="px-4 py-3 text-right font-semibold">Actions</th>
+                  {isAdmin && <th className="px-4 py-3 text-right font-semibold">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EAEAE7]">
@@ -710,34 +739,36 @@ export default function StickerLibraryPage() {
                     <td className="px-4 py-3 text-[#666666]">
                       {tpl.createdAt ? formatShortDate(tpl.createdAt) : "—"}
                     </td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => void handleDuplicateTemplate(tpl)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#EAEAE7] bg-white px-2.5 py-1 text-xs font-medium text-[#171717] hover:border-[#171717] hover:bg-[#F5F5F2]"
-                        >
-                          <Copy className="h-3 w-3" />
-                          Duplicate
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => { setEditingTemplate(tpl); setCreateEditorOpen(true); }}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#EAEAE7] bg-white px-2.5 py-1 text-xs font-medium text-[#171717] hover:border-[#171717] hover:bg-[#F5F5F2]"
-                        >
-                          <Pencil className="h-3 w-3" />
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteTemplate(tpl.id)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#F6C8C8] bg-white px-2.5 py-1 text-xs font-medium text-[#B93838] hover:bg-[#FDECEC]"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          Delete
-                        </button>
-                      </div>
-                    </td>
+                    {isAdmin && (
+                      <td className="px-4 py-3 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleDuplicateTemplate(tpl)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#EAEAE7] bg-white px-2.5 py-1 text-xs font-medium text-[#171717] hover:border-[#171717] hover:bg-[#F5F5F2]"
+                          >
+                            <Copy className="h-3 w-3" />
+                            Duplicate
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => { setEditingTemplate(tpl); setCreateEditorOpen(true); }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#EAEAE7] bg-white px-2.5 py-1 text-xs font-medium text-[#171717] hover:border-[#171717] hover:bg-[#F5F5F2]"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteTemplate(tpl.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#F6C8C8] bg-white px-2.5 py-1 text-xs font-medium text-[#B93838] hover:bg-[#FDECEC]"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

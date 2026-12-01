@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash, randomBytes } from "node:crypto";
 import { cache } from "react";
-import { cookies, headers } from "next/headers";
+import { cookies } from "next/headers";
 import { and, asc, eq, gt } from "drizzle-orm";
 import { db } from "@/db";
 import { sessions, users } from "@/db/schema";
@@ -48,20 +48,15 @@ export async function createSession(userId: string): Promise<void> {
     expiresAt,
   });
 
-  const hdrs = await headers();
-  const proto = hdrs.get("x-forwarded-proto")?.toLowerCase();
-  const host = (hdrs.get("x-forwarded-host") || hdrs.get("host") || "").toLowerCase();
-  const isLocalHost =
-    host.startsWith("127.0.0.1") ||
-    host.startsWith("localhost") ||
-    host.startsWith("[::1]");
-  const isLocalHttp = proto === "http" || isLocalHost;
+  const secureCookie =
+    process.env.NODE_ENV === "production" &&
+    process.env.ALLOW_INSECURE_LOCAL_COOKIE !== "1";
 
   const jar = await cookies();
   jar.set(SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production" && !isLocalHttp,
+    secure: secureCookie,
     path: "/",
     expires: expiresAt,
   });
@@ -186,7 +181,10 @@ export async function getSessionUser(): Promise<SessionUser | null> {
     return await loadSessionUser();
   } catch (error) {
     console.error("[auth] session lookup failed", error);
-    return null;
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(503, "Authentication service temporarily unavailable", {
+      code: "DB_UNAVAILABLE",
+    });
   }
 }
 

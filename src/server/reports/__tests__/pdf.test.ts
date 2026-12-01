@@ -76,14 +76,14 @@ describe("report PDF generation", () => {
     expect(doc.getPageCount()).toBe(1);
   });
 
-  it("handles non-WinAnsi characters without throwing", async () => {
+  it("handles non-WinAnsi characters in metadata headers and rows without throwing (RP-01)", async () => {
     const bytes = await generateReportPdf({
-      reportCode: "RPT-TEST-004",
+      reportCode: "RPT—TEST₹004",
       reportType: "conflict_report",
       generatedAt: new Date(),
-      generatedByName: 'Aarav "QA" Mehta',
-      batch,
-      rows: [{ ...row(0), reviewerNote: "MRP Rs.1,999 - verified" }],
+      generatedByName: 'Aarav ₹ "QA" × Mehta — Compliance',
+      batch: { ...batch, batchCode: "BATCH—2026×01" },
+      rows: [{ ...row(0), productName: "Frido ₹ × — Cushion", reviewerNote: "MRP ₹1,999 — verified × 2" }],
     });
     expect(Buffer.from(bytes).subarray(0, 5).toString()).toBe("%PDF-");
   });

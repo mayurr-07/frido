@@ -8,7 +8,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { masterProducts } from "@/db/schema";
-import { apiErrorResponse, ApiError, requireUser } from "@/server/auth";
+import { apiErrorResponse, requireUser } from "@/server/auth";
+import { decodeSkuParam } from "@/server/errors";
 
 export const dynamic = "force-dynamic";
 
@@ -19,11 +20,7 @@ export async function GET(
   try {
     await requireUser();
     const { sku: rawSku } = await params;
-    const sku = decodeURIComponent(rawSku).trim().toUpperCase();
-
-    if (!sku) {
-      throw new ApiError(400, "Missing SKU");
-    }
+    const sku = decodeSkuParam(rawSku);
 
     const rows = await db
       .select()

@@ -1,12 +1,8 @@
+import { escapeCsvCell } from "@/lib/csv";
 import { apiErrorResponse, ApiError, requireUser } from "@/server/auth";
 import { getBatchDetail, getBatchInvalidProducts } from "@/server/repository";
 
 export const dynamic = "force-dynamic";
-
-function escapeCsv(value: unknown): string {
-  const text = value === null || value === undefined ? "" : String(value);
-  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
 
 export async function GET(
   request: Request,
@@ -31,7 +27,7 @@ export async function GET(
             product.issues.join(" | "),
             JSON.stringify(product.raw),
           ]
-            .map(escapeCsv)
+            .map(escapeCsvCell)
             .join(",")
         );
       }

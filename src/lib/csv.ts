@@ -272,17 +272,34 @@ export function parseItemMasterCsv(text: string, filename: string): ParsedCsv {
   };
 }
 
+export function sanitizeCsvFormula(value: unknown): string {
+  const text = value === null || value === undefined ? "" : String(value);
+  if (text.length === 0) return text;
+  if (/^[\t\r ]*[=+@]/.test(text)) {
+    return `'${text}`;
+  }
+  if (/^[\t\r ]*-/.test(text) && !/^-\d+(?:\.\d+)?$/.test(text)) {
+    return `'${text}`;
+  }
+  return text;
+}
+
+export function escapeCsvCell(value: unknown): string {
+  const safe = sanitizeCsvFormula(value);
+  return /[",\r\n;]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
 export function buildErrorReportCsv(parsed: ParsedCsv): string {
   const invalid = parsed.rows.filter((row) => !row.isValid);
   return Papa.unparse(
     invalid.map((row) => ({
       "Row Number": row.rowNumber,
-      "Product Code": row.data.productCode,
-      Name: row.data.name,
-      "Validation Issues": row.issues.join(" | "),
-      Warnings: row.warnings.join(" | "),
+      "Product Code": sanitizeCsvFormula(row.data.productCode),
+      Name: sanitizeCsvFormula(row.data.name),
+      "Validation Issues": sanitizeCsvFormula(row.issues.join(" | ")),
+      Warnings: sanitizeCsvFormula(row.warnings.join(" | ")),
       MRP: row.data.mrp ?? "",
-      "Raw Row": JSON.stringify(row.raw),
+      "Raw Row": sanitizeCsvFormula(JSON.stringify(row.raw)),
     })),
     { columns: ["Row Number", "Product Code", "Name", "Validation Issues", "Warnings", "MRP", "Raw Row"] }
   );

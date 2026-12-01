@@ -1,24 +1,39 @@
 /**
- * GET  /api/stickers/custom          -> list all custom templates
- * POST /api/stickers/custom          -> create a new template
+ * GET  /api/stickers/custom -> list custom templates (admin: all, employee: published only, bounded)
+ * POST /api/stickers/custom -> create a new custom template (super_admin only)
  */
 import { NextRequest, NextResponse } from "next/server";
-import { desc } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { customStickerTemplates } from "@/db/schema";
-import { apiErrorResponse, ApiError, requireUser } from "@/server/auth";
+import { apiErrorResponse, ApiError, requireAdmin, requireUser } from "@/server/auth";
+import {
+  CUSTOM_TEMPLATES_LIST_LIMIT,
+  createCustomTemplateSchema,
+  parseWithZod422,
+  toCustomTemplateDto,
+} from "@/server/customTemplates";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    await requireUser();
-    const rows = await db
+    const user = await requireUser();
+    const baseQuery = db
       .select()
-      .from(customStickerTemplates)
-      .orderBy(desc(customStickerTemplates.createdAt));
+      .from(customStickerTemplates);
 
-    return NextResponse.json({ templates: rows.map(toTemplate) });
+    const rows =
+      user.role === "super_admin"
+        ? await baseQuery
+            .orderBy(desc(customStickerTemplates.createdAt))
+            .limit(CUSTOM_TEMPLATES_LIST_LIMIT)
+        : await baseQuery
+            .where(eq(customStickerTemplates.isPublished, true))
+            .orderBy(desc(customStickerTemplates.createdAt))
+            .limit(CUSTOM_TEMPLATES_LIST_LIMIT);
+
+    return NextResponse.json({ templates: rows.map(toCustomTemplateDto) });
   } catch (error) {
     return apiErrorResponse(error);
   }
@@ -26,49 +41,29 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   try {
-    const user = await requireUser();
-    let body: {
-      name?: string;
-      layoutConfig?: Record<string, unknown>;
-      fieldConfig?: Record<string, unknown>;
-      isPublished?: boolean;
-    };
+    const user = await requireAdmin();
+    let rawBody: unknown;
     try {
-      body = (await request.json()) as typeof body;
+      rawBody = await request.json();
     } catch {
       throw new ApiError(400, "Invalid JSON body");
     }
 
-    const name = (body.name ?? "").trim();
-    if (!name) {
-      throw new ApiError(400, "Template name is required");
-    }
+    const input = parseWithZod422(createCustomTemplateSchema, rawBody);
 
     const inserted = await db
       .insert(customStickerTemplates)
       .values({
-        name,
-        layoutConfig: body.layoutConfig ?? {},
-        fieldConfig: body.fieldConfig ?? {},
-        isPublished: Boolean(body.isPublished ?? false),
+        name: input.name,
+        layoutConfig: input.layoutConfig,
+        fieldConfig: input.fieldConfig,
+        isPublished: input.isPublished,
         createdBy: user.id,
       })
       .returning();
 
-    return NextResponse.json({ template: toTemplate(inserted[0]) }, { status: 201 });
+    return NextResponse.json({ template: toCustomTemplateDto(inserted[0]) }, { status: 201 });
   } catch (error) {
     return apiErrorResponse(error);
   }
-}
-
-function toTemplate(row: typeof customStickerTemplates.$inferSelect) {
-  return {
-    id: row.id,
-    name: row.name,
-    layoutConfig: row.layoutConfig,
-    fieldConfig: row.fieldConfig,
-    isPublished: row.isPublished,
-    createdAt: row.createdAt?.toISOString() ?? null,
-    updatedAt: row.updatedAt?.toISOString() ?? null,
-  };
 }

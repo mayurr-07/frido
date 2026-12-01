@@ -20,6 +20,20 @@ export function isApiError(error: unknown): error is ApiError {
   );
 }
 
+export function decodeSkuParam(rawSku: string): string {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawSku);
+  } catch {
+    throw new ApiError(400, "Invalid SKU encoding");
+  }
+  const sku = decoded.trim().toUpperCase();
+  if (!sku) {
+    throw new ApiError(400, "Missing SKU");
+  }
+  return sku;
+}
+
 export function apiErrorResponse(error: unknown): Response {
   if (isApiError(error)) {
     return Response.json(

@@ -20,29 +20,31 @@ import {
 } from "@/lib/customSticker";
 
 // Mock DB & Next headers minimally so we can verify auth enforcement guarantees directly.
-const { mockCookiesGet, mockDbSelect } = vi.hoisted(() => ({
+const { mockCookiesGet, mockCookiesSet, mockDbSelect, mockDbInsert } = vi.hoisted(() => ({
   mockCookiesGet: vi.fn(),
+  mockCookiesSet: vi.fn(),
   mockDbSelect: vi.fn(),
+  mockDbInsert: vi.fn(),
 }));
 
 vi.mock("next/headers", () => ({
   cookies: vi.fn(async () => ({
     get: mockCookiesGet,
-    set: vi.fn(),
+    set: mockCookiesSet,
     delete: vi.fn(),
   })),
-  headers: vi.fn(async () => new Headers()),
 }));
 
 vi.mock("@/db", () => ({
   db: {
     select: mockDbSelect,
-    insert: vi.fn(),
+    insert: mockDbInsert,
     delete: vi.fn(),
   },
 }));
 
-import { isAuthEnforced, requireAdmin, requireUser } from "@/server/auth";
+import { createSession, getSessionUser, isAuthEnforced, requireAdmin, requireUser } from "@/server/auth";
+import { decodeSkuParam } from "@/server/errors";
 
 const originalNodeEnv = process.env.NODE_ENV;
 const originalAuthRequired = process.env.AUTH_REQUIRED;
@@ -448,5 +450,44 @@ describe("Production auth & fallback least-privilege security", () => {
     const user = await requireUser();
     expect(user.role).toBe("employee");
     await expect(requireAdmin()).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("sets Secure session cookies unconditionally in production regardless of proxy headers (SEC-01)", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    delete process.env.ALLOW_INSECURE_LOCAL_COOKIE;
+    process.env.DATABASE_URL = "postgres://localhost:5432/test";
+
+    const valuesMock = vi.fn(async () => []);
+    mockDbInsert.mockReturnValue({ values: valuesMock });
+
+    await createSession("user-1");
+
+    expect(mockCookiesSet).toHaveBeenCalledWith(
+      "frido_session",
+      expect.any(String),
+      expect.objectContaining({
+        httpOnly: true,
+        sameSite: "lax",
+        secure: true,
+        path: "/",
+      })
+    );
+  });
+
+  it("propagates DB/session lookup failures as 503 instead of masking as 401 (SEC-02)", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    process.env.DATABASE_URL = "postgres://localhost:5432/test";
+    mockCookiesGet.mockReturnValue({ value: "valid-looking-token" });
+    mockDbSelect.mockImplementation(() => {
+      throw new Error("connection terminated unexpectedly");
+    });
+
+    await expect(getSessionUser()).rejects.toMatchObject({ status: 503 });
+  });
+
+  it("rejects malformed URL-encoded SKU parameters cleanly with 400 (UI-03)", () => {
+    expect(decodeSkuParam("frd-sit%20cx")).toBe("FRD-SIT CX");
+    expect(() => decodeSkuParam("%E0%A4%A")).toThrowError(/Invalid SKU encoding/);
+    expect(() => decodeSkuParam("   ")).toThrowError(/Missing SKU/);
   });
 });

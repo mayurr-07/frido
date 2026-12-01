@@ -8,6 +8,7 @@ import {
   validateCompliancePatch,
 } from "@/lib/compliance";
 import { ApiError, apiErrorResponse, requireAdmin, requireUser } from "@/server/auth";
+import { decodeSkuParam } from "@/server/errors";
 
 export const dynamic = "force-dynamic";
 
@@ -51,8 +52,7 @@ export async function GET(
   try {
     await requireUser();
     const { sku: rawSku } = await params;
-    const sku = decodeURIComponent(rawSku).trim().toUpperCase();
-    if (!sku) throw new ApiError(400, "Missing SKU");
+    const sku = decodeSkuParam(rawSku);
 
     const [productRows, historyRows] = await Promise.all([
       db.select().from(masterProducts).where(eq(masterProducts.productCode, sku)).limit(1),
@@ -98,8 +98,7 @@ export async function PATCH(
   try {
     const user = await requireAdmin();
     const { sku: rawSku } = await params;
-    const sku = decodeURIComponent(rawSku).trim().toUpperCase();
-    if (!sku) throw new ApiError(400, "Missing SKU");
+    const sku = decodeSkuParam(rawSku);
 
     const rawBody = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     if (!rawBody || typeof rawBody !== "object") {
