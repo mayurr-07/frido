@@ -72,7 +72,8 @@ export async function GET(request: NextRequest) {
           documentName: stickerDocuments.filename,
         })
         .from(stickerReferences)
-        .leftJoin(stickerDocuments, eq(stickerReferences.documentId, stickerDocuments.id)),
+        .leftJoin(stickerDocuments, eq(stickerReferences.documentId, stickerDocuments.id))
+        .where(eq(stickerReferences.status, "active")),
     ]);
 
     const productRow = productRows[0];

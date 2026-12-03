@@ -40,6 +40,7 @@ interface HistoryEntry {
 
 type ModalInitialValues = ComplianceAttributes &
   StickerMetadataValues & {
+    rowVersion?: number | null;
     customerCare?: string | null;
     colorVariant?: string | null;
     sizeVariant?: string | null;
@@ -150,6 +151,11 @@ function ComplianceEditModalDialog({
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [rowVersion, setRowVersion] = useState<number | null>(
+    typeof initialValues?.rowVersion === "number" ? initialValues.rowVersion : null
+  );
+  const [staleConflict, setStaleConflict] = useState(false);
+  const [reloadSeq, setReloadSeq] = useState(0);
   const [manualEditedFields, setManualEditedFields] = useState<string[]>([]);
   const [originalExtracted, setOriginalExtracted] = useState<Record<string, unknown> | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
@@ -166,7 +172,7 @@ function ComplianceEditModalDialog({
         const payload = (await res.json().catch(() => null)) as {
           ok?: boolean;
           error?: string;
-          product?: ModalInitialValues & { manualEditedFields?: string[] };
+          product?: ModalInitialValues & { manualEditedFields?: string[]; rowVersion?: number };
           sticker?: ModalInitialValues & { originalExtracted?: Record<string, unknown> };
           history?: HistoryEntry[];
         } | null;
@@ -183,7 +189,11 @@ function ComplianceEditModalDialog({
             if (record.stickerIdentifier) setSavedIdentifier(record.stickerIdentifier);
           } else {
             setForm(toMasterFormValues(record));
+            setRowVersion(
+              typeof payload.product?.rowVersion === "number" ? payload.product.rowVersion : null
+            );
           }
+          setStaleConflict(false);
           setManualEditedFields(payload.product?.manualEditedFields ?? []);
           setOriginalExtracted(payload.sticker?.originalExtracted ?? null);
           setHistory(payload.history ?? []);
@@ -198,7 +208,7 @@ function ComplianceEditModalDialog({
     return () => {
       cancelled = true;
     };
-  }, [endpoint, isStickerMode, identifierLabel, entityTitle]);
+  }, [endpoint, isStickerMode, identifierLabel, entityTitle, reloadSeq]);
 
   const identifierChanged = useMemo(() => {
     if (!isStickerMode) return false;
@@ -213,6 +223,7 @@ function ComplianceEditModalDialog({
     setFieldErrors({});
     setFormError(null);
     setSuccessMessage(null);
+    setStaleConflict(false);
 
     if (isStickerMode && identifierChanged && !confirmIdentifierChange) {
       setFieldErrors({
@@ -222,21 +233,27 @@ function ComplianceEditModalDialog({
       return;
     }
 
+    if (!isStickerMode && (typeof rowVersion !== "number" || rowVersion < 1)) {
+      setFormError("Current product version is missing. Refresh metadata before saving.");
+      setStaleConflict(true);
+      return;
+    }
+
     const validation = isStickerMode
       ? validateStickerMetadataPatch(form)
       : validateCompliancePatch(form);
     const extValidation = isStickerMode
       ? validateExtendedStickerPatch({
-          colorVariant: form.colorVariant,
-          sizeVariant: form.sizeVariant,
-          manufacturerName: form.manufacturerName,
-          manufacturingMonthYear: form.manufacturingMonthYear,
-          packagedBy: form.packagedBy,
-          marketedBy: form.marketedBy,
-          countryOfOrigin: form.countryOfOrigin,
-          bisCertificationUrl: form.bisCertificationUrl,
-          defaultPrintCopies: form.defaultPrintCopies,
-        })
+        colorVariant: form.colorVariant,
+        sizeVariant: form.sizeVariant,
+        manufacturerName: form.manufacturerName,
+        manufacturingMonthYear: form.manufacturingMonthYear,
+        packagedBy: form.packagedBy,
+        marketedBy: form.marketedBy,
+        countryOfOrigin: form.countryOfOrigin,
+        bisCertificationUrl: form.bisCertificationUrl,
+        defaultPrintCopies: form.defaultPrintCopies,
+      })
       : { ok: true, values: {}, errors: {} };
 
     if (!validation.ok || !extValidation.ok) {
@@ -246,23 +263,31 @@ function ComplianceEditModalDialog({
       });
       setFormError(
         ("formError" in validation ? validation.formError : undefined) ??
-          "Please correct validation errors."
+        "Please correct validation errors."
       );
       return;
     }
 
     setSaving(true);
     try {
+      const requestBody = isStickerMode
+        ? { ...validation.values, ...extValidation.values }
+        : { ...validation.values, rowVersion };
+
       const res = await fetch(endpoint, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...validation.values, ...extValidation.values }),
+        body: JSON.stringify(requestBody),
       });
       const payload = (await res.json().catch(() => null)) as {
         ok?: boolean;
         error?: string;
-        details?: { fieldErrors?: Record<string, string> };
-        product?: ModalInitialValues & Record<string, unknown>;
+        details?: {
+          fieldErrors?: Record<string, string>;
+          code?: string;
+          currentRowVersion?: number;
+        };
+        product?: ModalInitialValues & Record<string, unknown> & { rowVersion?: number };
         sticker?: ModalInitialValues & Record<string, unknown>;
         history?: HistoryEntry[];
       } | null;
@@ -270,6 +295,17 @@ function ComplianceEditModalDialog({
       if (!res.ok || !payload) {
         if (payload?.details?.fieldErrors) {
           setFieldErrors(payload.details.fieldErrors);
+        }
+        if (res.status === 409) {
+          setStaleConflict(true);
+          const latestHint =
+            typeof payload?.details?.currentRowVersion === "number"
+              ? ` (latest version is v${payload.details.currentRowVersion})`
+              : "";
+          setFormError(
+            `${payload?.error ?? "This product changed while you were editing it"}${latestHint}. Refresh to load the newest values before re-submitting.`
+          );
+          return;
         }
         setFormError(payload?.error ?? `Save failed (${res.status})`);
         return;
@@ -284,6 +320,9 @@ function ComplianceEditModalDialog({
         setConfirmIdentifierChange(false);
       } else {
         setForm(toMasterFormValues(updated));
+        if (typeof updated.rowVersion === "number") {
+          setRowVersion(updated.rowVersion);
+        }
         if (Array.isArray(updated.manualEditedFields)) {
           setManualEditedFields(updated.manualEditedFields as string[]);
         }
@@ -396,9 +435,25 @@ function ComplianceEditModalDialog({
           )}
 
           {formError && (
-            <div className="flex items-start gap-2 rounded-xl border border-[#F6C8C8] bg-[#FDECEC] px-3.5 py-2.5 text-xs text-[#B93838]">
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{formError}</span>
+            <div className="flex items-start justify-between gap-3 rounded-xl border border-[#F6C8C8] bg-[#FDECEC] px-3.5 py-2.5 text-xs text-[#B93838]">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{formError}</span>
+              </div>
+              {staleConflict && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoading(true);
+                    setFormError(null);
+                    setStaleConflict(false);
+                    setReloadSeq((n) => n + 1);
+                  }}
+                  className="shrink-0 rounded-lg border border-[#F6C8C8] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#B93838] hover:bg-[#FFF5F5]"
+                >
+                  Refresh latest data
+                </button>
+              )}
             </div>
           )}
 
@@ -460,8 +515,8 @@ function ComplianceEditModalDialog({
                                   !isAdmin
                                     ? "border-[#EAEAE7] bg-[#F5F5F2] text-[#666666]"
                                     : fieldErrors[def.key]
-                                    ? "border-[#D9534F] bg-[#FDECEC]/30 focus:border-[#B93838]"
-                                    : "border-[#DCDCD7] bg-white focus:border-[#171717]",
+                                      ? "border-[#D9534F] bg-[#FDECEC]/30 focus:border-[#B93838]"
+                                      : "border-[#DCDCD7] bg-white focus:border-[#171717]",
                                 ].join(" ")}
                               />
                             ) : (
@@ -478,16 +533,16 @@ function ComplianceEditModalDialog({
                                 className={[
                                   "mt-1 w-full rounded-xl border px-3 py-2 text-sm text-[#171717] outline-none transition-colors",
                                   def.key === "stickerIdentifier" ||
-                                  def.key === "cmlNumber" ||
-                                  def.key === "isStandard"
+                                    def.key === "cmlNumber" ||
+                                    def.key === "isStandard"
                                     ? "font-mono"
                                     : "",
                                   def.inputType === "number" ? "tabular-nums" : "",
                                   !isAdmin
                                     ? "border-[#EAEAE7] bg-[#F5F5F2] text-[#666666]"
                                     : fieldErrors[def.key]
-                                    ? "border-[#D9534F] bg-[#FDECEC]/30 focus:border-[#B93838]"
-                                    : "border-[#DCDCD7] bg-white focus:border-[#171717]",
+                                      ? "border-[#D9534F] bg-[#FDECEC]/30 focus:border-[#B93838]"
+                                      : "border-[#DCDCD7] bg-white focus:border-[#171717]",
                                 ].join(" ")}
                               />
                             )}
@@ -499,8 +554,8 @@ function ComplianceEditModalDialog({
                               <p className="mt-1 text-[11px] text-[#929292]">
                                 {def.helpText}
                                 {originalVal !== undefined &&
-                                originalVal !== null &&
-                                String(originalVal) !== (form[def.key] ?? "")
+                                  originalVal !== null &&
+                                  String(originalVal) !== (form[def.key] ?? "")
                                   ? ` (Original DOCX: "${String(originalVal)}")`
                                   : ""}
                               </p>
@@ -648,8 +703,8 @@ function ComplianceEditModalDialog({
                         !isAdmin
                           ? "border-[#EAEAE7] bg-[#F5F5F2] text-[#666666]"
                           : fieldErrors[def.key]
-                          ? "border-[#D9534F] bg-[#FDECEC]/30 focus:border-[#B93838]"
-                          : "border-[#DCDCD7] bg-white focus:border-[#171717]",
+                            ? "border-[#D9534F] bg-[#FDECEC]/30 focus:border-[#B93838]"
+                            : "border-[#DCDCD7] bg-white focus:border-[#171717]",
                       ].join(" ")}
                     />
                     {fieldErrors[def.key] ? (

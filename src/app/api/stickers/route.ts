@@ -8,28 +8,44 @@ export const dynamic = "force-dynamic";
 
 const MAX_DOCX_BYTES = 20 * 1024 * 1024;
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     await requireUser();
-    const rows = await db
+    const url = new URL(request.url);
+    const statusParam = url.searchParams.get("status")?.trim().toLowerCase() ?? "active";
+    if (statusParam !== "active" && statusParam !== "archived" && statusParam !== "all") {
+      throw new ApiError(400, "Invalid status filter; expected active, archived, or all");
+    }
+
+    const baseQuery = db
       .select({
         reference: stickerReferences,
         documentName: stickerDocuments.filename,
         documentSource: stickerDocuments.source,
       })
       .from(stickerReferences)
-      .innerJoin(stickerDocuments, eq(stickerReferences.documentId, stickerDocuments.id))
-      .orderBy(desc(stickerReferences.updatedAt))
-      .limit(500);
+      .innerJoin(stickerDocuments, eq(stickerReferences.documentId, stickerDocuments.id));
+
+    const rows =
+      statusParam === "all"
+        ? await baseQuery.orderBy(desc(stickerReferences.updatedAt)).limit(500)
+        : await baseQuery
+            .where(eq(stickerReferences.status, statusParam))
+            .orderBy(desc(stickerReferences.updatedAt))
+            .limit(500);
 
     return Response.json({
       ok: true,
       stickers: rows.map((row) => ({
         ...row.reference,
+        status: row.reference.status === "archived" ? "archived" : "active",
+        archivedReason: row.reference.archivedReason ?? undefined,
+        archivedAt: row.reference.archivedAt ? row.reference.archivedAt.toISOString() : undefined,
         mrp: row.reference.mrp ? Number(row.reference.mrp) : undefined,
         customerCareDetails: row.reference.customerCare ?? undefined,
         documentName: row.documentName,
         documentSource: row.documentSource,
+        lastUpdated: row.reference.updatedAt.toISOString(),
       })),
     });
   } catch (error) {

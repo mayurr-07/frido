@@ -47,6 +47,7 @@ export async function GET(request: NextRequest) {
         rawData: masterProducts.rawData,
         isValid: masterProducts.isValid,
         validationIssues: masterProducts.validationIssues,
+        rowVersion: masterProducts.rowVersion,
         lastSyncedAt: masterProducts.lastSyncedAt,
       })
       .from(masterProducts)
@@ -85,6 +86,7 @@ export async function GET(request: NextRequest) {
         rawData: row.rawData,
         isValid: row.isValid,
         validationIssues: row.validationIssues ?? [],
+        rowVersion: row.rowVersion,
         lastSyncedAt: row.lastSyncedAt?.toISOString(),
       },
     });

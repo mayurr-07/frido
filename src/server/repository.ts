@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
@@ -17,6 +18,19 @@ import {
 } from "@/db/schema";
 import { serializeVendorCmlRecord } from "@/lib/vendorCml";
 import type { SessionUser } from "@/server/auth";
+import {
+  acquireDocHashLock19403,
+  acquireStickerIdentifierLocks19402,
+  assertValidUuid,
+  lockCsvBatchesForUpdate,
+  lockMatchResultsForUpdate,
+  lockStickerDocumentsForUpdate,
+  lockStickerReferencesForUpdate,
+  RetryableLockCoverageError,
+  runWithBoundedLockRetry,
+  withAppTransaction,
+  type DbLike,
+} from "@/server/dbLocks";
 import { ApiError } from "@/server/errors";
 import { ENGINE_VERSION, matchBatch, type EngineMapping, type EngineProduct, type EngineSticker } from "@/server/matching/engine";
 import { extractStickerFromDocx } from "@/server/docx/extract";
@@ -152,6 +166,7 @@ export const batchColumns = {
   uploadedBy: csvBatches.uploadedBy,
   uploadedAt: csvBatches.uploadedAt,
   processingStatus: csvBatches.processingStatus,
+  batchType: csvBatches.batchType,
   engineVersion: csvBatches.engineVersion,
   totalRows: csvBatches.totalRows,
   validRows: csvBatches.validRows,
@@ -173,6 +188,7 @@ export type BatchRowSummary = {
   uploadedBy: string | null;
   uploadedAt: Date;
   processingStatus: "queued" | "processing" | "completed" | "failed";
+  batchType?: string;
   engineVersion: string;
   totalRows: number;
   validRows: number;
@@ -202,6 +218,7 @@ function toBatch(row: BatchRowSummary, uploaderName: string): ItemMasterBatch {
     unmatchedCount: row.unmatchedCount,
     status: batchStatus(row),
     processingStatus: row.processingStatus,
+    batchType: row.batchType === "sku_validation" ? "sku_validation" : "csv_import",
     engineVersion: row.engineVersion,
     errorMessage: row.errorMessage ?? undefined,
     notes: row.notes ?? undefined,
@@ -250,6 +267,9 @@ function toSticker(row: StickerRow): StickerReference {
     missingFields: row.missingFields ?? [],
     extractionStatus: row.extractionStatus,
     extractionNote: row.extractionNote ?? undefined,
+    status: row.status === "archived" ? "archived" : "active",
+    archivedReason: row.archivedReason ?? undefined,
+    archivedAt: row.archivedAt ? row.archivedAt.toISOString() : undefined,
     lastUpdated: iso(row.updatedAt),
   };
 }
@@ -335,7 +355,10 @@ export async function fetchAllMatchesForBatch(batchId: string): Promise<MatchRes
   return hydrateMatchRows(allRows);
 }
 
-export async function hydrateMatchRows(rows: ProductSelectRow[]): Promise<MatchResult[]> {
+export async function hydrateMatchRows(
+  rows: ProductSelectRow[],
+  executor: typeof db = db
+): Promise<MatchResult[]> {
   const matchIds = rows.map((r) => r.matchId);
   const decisions: Array<{
     decision: typeof reviewDecisions.$inferSelect;
@@ -345,7 +368,7 @@ export async function hydrateMatchRows(rows: ProductSelectRow[]): Promise<MatchR
   if (matchIds.length > 0) {
     for (let i = 0; i < matchIds.length; i += 500) {
       const slice = matchIds.slice(i, i + 500);
-      const chunk = await db
+      const chunk = await executor
         .select({
           decision: reviewDecisions,
           stickerIdentifier: stickerReferences.stickerIdentifier,
@@ -392,7 +415,7 @@ export async function hydrateMatchRows(rows: ProductSelectRow[]): Promise<MatchR
   if (allCandidateIds.length > 0) {
     for (let i = 0; i < allCandidateIds.length; i += 500) {
       const slice = allCandidateIds.slice(i, i + 500);
-      const candidateRows = await db
+      const candidateRows = await executor
         .select({
           sticker: stickerReferences,
           documentName: stickerDocuments.filename,
@@ -433,7 +456,7 @@ export async function hydrateMatchRows(rows: ProductSelectRow[]): Promise<MatchR
   if (skus.length > 0) {
     for (let i = 0; i < skus.length; i += 500) {
       const slice = skus.slice(i, i + 500);
-      const mpRows = await db
+      const mpRows = await executor
         .select({
           productCode: masterProducts.productCode,
           cmlNumber: masterProducts.cmlNumber,
@@ -549,6 +572,7 @@ export async function getBootstrap(user: SessionUser) {
     })
     .from(stickerReferences)
     .innerJoin(stickerDocuments, eq(stickerReferences.documentId, stickerDocuments.id))
+    .where(eq(stickerReferences.status, "active"))
     .orderBy(asc(stickerReferences.stickerIdentifier));
 
   const vendorRows = await db
@@ -699,21 +723,32 @@ export async function createBatchFromCsv(options: {
   notes?: string;
   batchCode?: string;
   skipAudit?: boolean;
+  dbInstance?: typeof db;
 }): Promise<{ batchCode: string; matchCount: number }> {
-  const { parsed, rawCsv, fileSize, user, uploadedAt = new Date(), notes } = options;
+  const { parsed, rawCsv, fileSize, user, uploadedAt = new Date(), notes, dbInstance = db } = options;
 
-  const existing = await db.select({ count: sql<number>`count(*)::int` }).from(csvBatches);
+  const existing = await dbInstance.select({ count: sql<number>`count(*)::int` }).from(csvBatches);
   const sequence = (existing[0]?.count ?? 0) + 1;
   let batchCode = options.batchCode ?? `BATCH-${uploadedAt.getFullYear()}-${String(40 + sequence).padStart(3, "0")}`;
-  const collision = await db.select({ id: csvBatches.id }).from(csvBatches).where(eq(csvBatches.batchCode, batchCode));
+  const collision = await dbInstance
+    .select({ id: csvBatches.id })
+    .from(csvBatches)
+    .where(eq(csvBatches.batchCode, batchCode));
   if (collision.length > 0) {
     batchCode = `${batchCode}-${Math.floor(Math.random() * 900 + 100)}`;
   }
 
-  const stickers = await fetchEngineStickers();
-  const mappings = await fetchEngineMappings();
+  const stickers = await fetchEngineStickers(dbInstance);
+  const mappings = await fetchEngineMappings(dbInstance);
 
-  const result = await db.transaction(async (tx) => {
+  const result = await runWithBoundedLockRetry(
+    {
+      op: "csv_batch_import",
+      statementTimeoutMs: 15000,
+      lockTimeoutMs: 10000,
+      dbInstance,
+    },
+    async (tx) => {
     const [batch] = await tx
       .insert(csvBatches)
       .values({
@@ -724,6 +759,7 @@ export async function createBatchFromCsv(options: {
         uploadedBy: user.id,
         uploadedAt,
         processingStatus: "processing",
+        batchType: "csv_import",
         engineVersion: ENGINE_VERSION,
         totalRows: parsed.totalRows,
         validRows: parsed.validRows,
@@ -887,10 +923,11 @@ export async function createBatchFromCsv(options: {
   return result;
 }
 
-async function fetchEngineStickers(): Promise<EngineSticker[]> {
-  const rows = await db
+export async function fetchEngineStickers(executor: typeof db = db): Promise<EngineSticker[]> {
+  const rows = await executor
     .select({ sticker: stickerReferences })
-    .from(stickerReferences);
+    .from(stickerReferences)
+    .where(eq(stickerReferences.status, "active"));
   return rows.map(({ sticker }) => ({
     id: sticker.id,
     stickerIdentifier: sticker.stickerIdentifier,
@@ -912,8 +949,8 @@ async function fetchEngineStickers(): Promise<EngineSticker[]> {
   }));
 }
 
-async function fetchEngineMappings(): Promise<EngineMapping[]> {
-  const rows = await db.select().from(productFamilyMappings);
+async function fetchEngineMappings(executor: typeof db = db): Promise<EngineMapping[]> {
+  const rows = await executor.select().from(productFamilyMappings);
   return rows.map((row) => ({
     id: row.id,
     familyKey: row.familyKey,
@@ -997,6 +1034,8 @@ export async function getBatchInvalidProducts(codeOrId: string) {
   };
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /* ---------------------------------------------------------- review decisions */
 export async function recordReviewDecision(options: {
   matchId: string;
@@ -1004,174 +1043,304 @@ export async function recordReviewDecision(options: {
   action: "approve" | "reject" | "defer" | "mark_unmatched";
   stickerId?: string | null;
   note?: string;
+  dbInstance?: DbLike;
 }) {
-  const { matchId, user, action, note } = options;
+  const { user, action, note, dbInstance = db } = options;
+  const matchUuid = assertValidUuid(options.matchId, "match ID");
+  const requestedStickerRaw = options.stickerId?.trim() || null;
 
-  const rows = await db
-    .select({ match: matchResults, batch: csvBatches, product: importedProducts })
-    .from(matchResults)
-    .innerJoin(csvBatches, eq(matchResults.batchId, csvBatches.id))
-    .innerJoin(importedProducts, eq(matchResults.productId, importedProducts.id))
-    .where(sql`${matchResults.id}::text = ${matchId}`)
-    .limit(1);
+  return runWithBoundedLockRetry(
+    { op: "record_review_decision", dbInstance },
+    async (tx) => {
+      let lockedMatch: Awaited<ReturnType<typeof lockMatchResultsForUpdate>>[number];
+      let targetSticker: Awaited<ReturnType<typeof lockStickerReferencesForUpdate>>[number] | null = null;
 
-  const record = rows[0];
-  if (!record) throw new ApiError(404, "Match result not found");
+      if (action === "approve") {
+        if (requestedStickerRaw) {
+          if (UUID_PATTERN.test(requestedStickerRaw)) {
+            const lockedStickers = await lockStickerReferencesForUpdate(tx, {
+              ids: [requestedStickerRaw],
+            });
+            if (lockedStickers.length === 0) {
+              throw new ApiError(422, "Selected sticker reference does not exist");
+            }
+            const lockedMatches = await lockMatchResultsForUpdate(tx, [matchUuid]);
+            if (lockedMatches.length === 0) {
+              throw new ApiError(404, "Match result not found");
+            }
+            targetSticker = lockedStickers[0];
+            lockedMatch = lockedMatches[0];
+          } else {
+            const normalizedRequested = requestedStickerRaw.toUpperCase();
+            await acquireStickerIdentifierLocks19402(tx, [normalizedRequested]);
+            const lockedStickers = await lockStickerReferencesForUpdate(tx, {
+              identifiers: [normalizedRequested],
+            });
+            if (lockedStickers.length === 0) {
+              throw new ApiError(422, "Selected sticker reference does not exist");
+            }
+            const lockedMatches = await lockMatchResultsForUpdate(tx, [matchUuid]);
+            if (lockedMatches.length === 0) {
+              throw new ApiError(404, "Match result not found");
+            }
+            const activeMatches = lockedStickers.filter((s) => s.status === "active");
+            if (activeMatches.length === 0) {
+              throw new ApiError(
+                409,
+                "Cannot approve match: selected sticker reference is archived",
+                { code: "ARCHIVED_STICKER_CANNOT_APPROVE" }
+              );
+            }
+            if (activeMatches.length > 1) {
+              throw new ApiError(
+                409,
+                "Multiple active sticker references share this identifier; resolve duplicates before approving.",
+                { code: "DUPLICATE_ACTIVE_STICKER_IDENTIFIER" }
+              );
+            }
+            targetSticker = activeMatches[0];
+            lockedMatch = lockedMatches[0];
+          }
+        } else {
+          const observedRows = await tx
+            .select({ id: matchResults.id, stickerId: matchResults.stickerId })
+            .from(matchResults)
+            .where(eq(matchResults.id, matchUuid))
+            .limit(1);
 
-  const previousStatus = record.match.status;
-  let newStatus: "confirmed" | "needs_review" | "conflict" | "unmatched" = previousStatus;
-  let reviewState: "pending" | "approved" | "rejected" | "deferred" = "pending";
-  let stickerId = record.match.stickerId;
-  let selectedStickerId = record.match.stickerId;
+          const observed = observedRows[0];
+          if (!observed) {
+            throw new ApiError(404, "Match result not found");
+          }
+          if (!observed.stickerId) {
+            throw new ApiError(422, "Approval requires a selected sticker reference");
+          }
 
-  if (action === "approve") {
-    const requestedStickerId = options.stickerId ?? record.match.stickerId;
-    if (!requestedStickerId) {
-      throw new ApiError(422, "Approval requires a selected sticker reference");
-    }
-
-    const stickerRows = await db
-      .select({ id: stickerReferences.id, stickerIdentifier: stickerReferences.stickerIdentifier })
-      .from(stickerReferences)
-      .where(or(eq(stickerReferences.id, requestedStickerId), eq(stickerReferences.stickerIdentifier, requestedStickerId)))
-      .limit(1);
-    if (stickerRows.length === 0) {
-      throw new ApiError(422, "Selected sticker reference does not exist");
-    }
-
-    const targetSticker = stickerRows[0];
-    const candidateIds: string[] = (record.match.candidateStickerIds as string[]) ?? [];
-    let isCandidate = candidateIds.includes(targetSticker.id);
-
-    if (!isCandidate) {
-      // Check if there is an explicitly approved active mapping linking this product to the sticker
-      const activeMappings = await db
-        .select()
-        .from(productFamilyMappings)
-        .where(
-          and(
-            eq(productFamilyMappings.isActive, true),
-            eq(productFamilyMappings.stickerIdentifier, targetSticker.stickerIdentifier)
-          )
-        );
-      const code = (record.product.productCode ?? "").trim().toUpperCase();
-      const scan = (record.product.scanIdentifier ?? "").trim().toUpperCase();
-      isCandidate = activeMappings.some((m) => {
-        const source = m.matchField === "scan_identifier" ? scan : code;
-        if (!source) return false;
-        const pat = m.csvPattern.trim().toUpperCase();
-        if (pat.endsWith("*")) {
-          return source.startsWith(pat.slice(0, -1));
+          const lockedStickers = await lockStickerReferencesForUpdate(tx, {
+            ids: [observed.stickerId],
+          });
+          const lockedMatches = await lockMatchResultsForUpdate(tx, [matchUuid]);
+          if (lockedMatches.length === 0) {
+            throw new ApiError(404, "Match result not found");
+          }
+          lockedMatch = lockedMatches[0];
+          if (lockedMatch.stickerId !== observed.stickerId) {
+            throw new RetryableLockCoverageError(
+              "Selected sticker reference changed while acquiring locks; retrying.",
+              {
+                requiredKeys: lockedMatch.stickerId ? [lockedMatch.stickerId] : [],
+                lockedKeys: [observed.stickerId],
+              }
+            );
+          }
+          if (lockedStickers.length === 0) {
+            throw new ApiError(422, "Selected sticker reference does not exist");
+          }
+          targetSticker = lockedStickers[0];
         }
-        return pat === source;
+
+        if (targetSticker.status !== "active") {
+          throw new ApiError(
+            409,
+            "Cannot approve match: selected sticker reference is archived",
+            {
+              code: "ARCHIVED_STICKER_CANNOT_APPROVE",
+              stickerId: targetSticker.id,
+            }
+          );
+        }
+      } else {
+        const lockedMatches = await lockMatchResultsForUpdate(tx, [matchUuid]);
+        if (lockedMatches.length === 0) {
+          throw new ApiError(404, "Match result not found");
+        }
+        lockedMatch = lockedMatches[0];
+      }
+
+      const [batch] = await lockCsvBatchesForUpdate(tx, [lockedMatch.batchId]);
+      if (!batch) {
+        throw new ApiError(404, "Batch not found");
+      }
+
+      const [product] = await tx
+        .select()
+        .from(importedProducts)
+        .where(eq(importedProducts.id, lockedMatch.productId))
+        .limit(1);
+      if (!product) {
+        throw new ApiError(404, "Imported product not found");
+      }
+
+      const previousStatus = lockedMatch.status;
+      let newStatus: "confirmed" | "needs_review" | "conflict" | "unmatched" = previousStatus;
+      let reviewState: "pending" | "approved" | "rejected" | "deferred" = "pending";
+      let stickerId = lockedMatch.stickerId;
+      let selectedStickerId = lockedMatch.stickerId;
+
+      if (action === "approve" && targetSticker) {
+        if (product.isValid === false) {
+          const originLabel =
+            product.rowKind === "sku_validation_row" || batch.batchType === "sku_validation"
+              ? "SKU validation row"
+              : "CSV import row";
+          throw new ApiError(
+            422,
+            `Cannot approve match: ${originLabel} for "${product.productCode}" failed validation.`,
+            {
+              code: "INVALID_PRODUCT_CANNOT_APPROVE",
+              productCode: product.productCode,
+              rowKind: product.rowKind ?? null,
+              batchType: batch.batchType ?? null,
+              validationIssues: product.validationIssues ?? [],
+            }
+          );
+        }
+
+        const candidateIds: string[] = (lockedMatch.candidateStickerIds as string[]) ?? [];
+        let isCandidate = candidateIds.includes(targetSticker.id);
+
+        if (!isCandidate) {
+          const normalizedTargetIdentifier = targetSticker.stickerIdentifier.trim().toUpperCase();
+          const activeMappings = await tx
+            .select()
+            .from(productFamilyMappings)
+            .where(
+              and(
+                eq(productFamilyMappings.isActive, true),
+                sql`upper(pg_catalog.btrim(${productFamilyMappings.stickerIdentifier})) = ${normalizedTargetIdentifier}`
+              )
+            );
+          const code = (product.productCode ?? "").trim().toUpperCase();
+          const scan = (product.scanIdentifier ?? "").trim().toUpperCase();
+          isCandidate = activeMappings.some((m) => {
+            const source = m.matchField === "scan_identifier" ? scan : code;
+            if (!source) return false;
+            const pat = m.csvPattern.trim().toUpperCase();
+            if (pat.endsWith("*")) {
+              return source.startsWith(pat.slice(0, -1));
+            }
+            return pat === source;
+          });
+        }
+
+        if (!isCandidate) {
+          throw new ApiError(422, "Selected sticker is not a valid candidate for this match");
+        }
+
+        if (previousStatus === "conflict" && (!note || note.trim() === "")) {
+          throw new ApiError(422, "Conflict overrides require a reviewer justification note");
+        }
+
+        stickerId = targetSticker.id;
+        selectedStickerId = targetSticker.id;
+        newStatus = "confirmed";
+        reviewState = "approved";
+      } else if (action === "reject" || action === "mark_unmatched") {
+        newStatus = "unmatched";
+        reviewState = "rejected";
+        stickerId = null;
+      } else {
+        reviewState = "deferred";
+      }
+
+      const now = new Date();
+      const [updatedMatch] = await tx
+        .update(matchResults)
+        .set({
+          status: newStatus,
+          stickerId,
+          reviewState,
+          reviewedBy: user.id,
+          reviewedAt: now,
+          lastUpdated: now,
+          reviewReason:
+            action === "approve"
+              ? note ?? "Manually approved after reviewer verification."
+              : action === "reject" || action === "mark_unmatched"
+              ? note ?? "Candidate reference rejected; product requires a new reference."
+              : lockedMatch.reviewReason,
+        })
+        .where(eq(matchResults.id, lockedMatch.id))
+        .returning();
+
+      await tx.insert(reviewDecisions).values({
+        matchId: lockedMatch.id,
+        reviewerId: user.id,
+        reviewerName: user.displayName,
+        action,
+        previousStatus,
+        newStatus,
+        selectedStickerId,
+        note: note ?? null,
       });
-    }
 
-    if (!isCandidate) {
-      throw new ApiError(422, "Selected sticker is not a valid candidate for this match");
-    }
+      const totals = await tx
+        .select({
+          confirmed: sql<number>`count(*) filter (where ${matchResults.status} = 'confirmed')::int`,
+          needsReview: sql<number>`count(*) filter (where ${matchResults.status} = 'needs_review')::int`,
+          conflicts: sql<number>`count(*) filter (where ${matchResults.status} = 'conflict')::int`,
+          unmatched: sql<number>`count(*) filter (where ${matchResults.status} = 'unmatched')::int`,
+        })
+        .from(matchResults)
+        .where(eq(matchResults.batchId, lockedMatch.batchId));
 
-    // For conflict overrides, require a reviewer justification note
-    if (previousStatus === "conflict" && (!note || note.trim() === "")) {
-      throw new ApiError(422, "Conflict overrides require a reviewer justification note");
-    }
+      await tx
+        .update(csvBatches)
+        .set({
+          confirmedCount: totals[0]?.confirmed ?? 0,
+          needsReviewCount: totals[0]?.needsReview ?? 0,
+          conflictCount: totals[0]?.conflicts ?? 0,
+          unmatchedCount: totals[0]?.unmatched ?? 0,
+        })
+        .where(eq(csvBatches.id, lockedMatch.batchId));
 
-    stickerId = targetSticker.id;
-    selectedStickerId = targetSticker.id;
-    newStatus = "confirmed";
-    reviewState = "approved";
-  } else if (action === "reject" || action === "mark_unmatched") {
-    newStatus = "unmatched";
-    reviewState = "rejected";
-    stickerId = null;
-  } else {
-    reviewState = "deferred";
-  }
-
-  const updated = await db.transaction(async (tx) => {
-    const [updatedMatch] = await tx
-      .update(matchResults)
-      .set({
-        status: newStatus,
-        stickerId,
-        reviewState,
-        reviewedBy: user.id,
-        reviewedAt: new Date(),
-        lastUpdated: new Date(),
-        reviewReason:
+      await tx.insert(auditEvents).values({
+        actorId: user.id,
+        actorName: user.displayName,
+        type:
           action === "approve"
-            ? note ?? "Manually approved after reviewer verification."
-            : action === "reject" || action === "mark_unmatched"
-            ? note ?? "Candidate reference rejected; product requires a new reference."
-            : record.match.reviewReason,
-      })
-      .where(eq(matchResults.id, record.match.id))
-      .returning();
+            ? "match_approved"
+            : action === "defer"
+            ? "match_deferred"
+            : "match_rejected",
+        title:
+          action === "approve"
+            ? `Match approved for ${product.productCode}`
+            : action === "defer"
+            ? `Match kept for later: ${product.productCode}`
+            : `Match rejected for ${product.productCode}`,
+        description: note ?? `Decision recorded in ${batch.batchCode}.`,
+        batchId: lockedMatch.batchId,
+      });
 
-    await tx.insert(reviewDecisions).values({
-      matchId: record.match.id,
-      reviewerId: user.id,
-      reviewerName: user.displayName,
-      action,
-      previousStatus,
-      newStatus,
-      selectedStickerId,
-      note: note ?? null,
-    });
-
-    const totals = await tx
-      .select({
-        confirmed: sql<number>`count(*) filter (where ${matchResults.status} = 'confirmed')::int`,
-        needsReview: sql<number>`count(*) filter (where ${matchResults.status} = 'needs_review')::int`,
-        conflicts: sql<number>`count(*) filter (where ${matchResults.status} = 'conflict')::int`,
-        unmatched: sql<number>`count(*) filter (where ${matchResults.status} = 'unmatched')::int`,
-      })
-      .from(matchResults)
-      .where(eq(matchResults.batchId, record.match.batchId));
-
-    await tx
-      .update(csvBatches)
-      .set({
-        confirmedCount: totals[0]?.confirmed ?? 0,
-        needsReviewCount: totals[0]?.needsReview ?? 0,
-        conflictCount: totals[0]?.conflicts ?? 0,
-        unmatchedCount: totals[0]?.unmatched ?? 0,
-      })
-      .where(eq(csvBatches.id, record.match.batchId));
-
-    await tx.insert(auditEvents).values({
-      actorId: user.id,
-      actorName: user.displayName,
-      type:
-        action === "approve"
-          ? "match_approved"
-          : action === "defer"
-          ? "match_deferred"
-          : "match_rejected",
-      title:
-        action === "approve"
-          ? `Match approved for ${record.product.productCode}`
-          : action === "defer"
-          ? `Match kept for later: ${record.product.productCode}`
-          : `Match rejected for ${record.product.productCode}`,
-      description: note ?? `Decision recorded in ${record.batch.batchCode}.`,
-      batchId: record.match.batchId,
-    });
-
-    return updatedMatch;
-  });
-
-  return { matchId: updated.id, status: updated.status, reviewState: updated.reviewState, batchId: record.batch.batchCode };
+      return {
+        matchId: updatedMatch.id,
+        status: updatedMatch.status,
+        reviewState: updatedMatch.reviewState,
+        batchId: batch.batchCode,
+      };
+    }
+  );
 }
 
-export async function bulkApproveMatches(matchIds: string[], user: SessionUser) {
+export async function bulkApproveMatches(
+  matchIds: string[],
+  user: SessionUser,
+  dbInstance: typeof db = db
+) {
+  const validatedIds = matchIds.map((id) => assertValidUuid(id, "match ID"));
   const results: Array<{ matchId: string; approved: boolean; reason?: string }> = [];
-  for (const matchId of matchIds) {
-    // Server-side revalidation: fetch the match before attempting approval
-    const rows = await db
-      .select({ match: matchResults })
+
+  for (const matchId of validatedIds) {
+    const rows = await dbInstance
+      .select({
+        match: matchResults,
+        productIsValid: importedProducts.isValid,
+        productRowKind: importedProducts.rowKind,
+      })
       .from(matchResults)
-      .where(sql`${matchResults.id}::text = ${matchId}`)
+      .leftJoin(importedProducts, eq(matchResults.productId, importedProducts.id))
+      .where(eq(matchResults.id, matchId))
       .limit(1);
 
     const record = rows[0];
@@ -1180,15 +1349,34 @@ export async function bulkApproveMatches(matchIds: string[], user: SessionUser) 
       continue;
     }
 
+    if (record.productIsValid === false) {
+      const originLabel =
+        record.productRowKind === "sku_validation_row" ? "SKU validation row" : "imported row";
+      results.push({
+        matchId,
+        approved: false,
+        reason: `Invalid ${originLabel} failed validation — bulk approval skipped`,
+      });
+      continue;
+    }
+
     // Conflict matches require individual review
     if (record.match.status === "conflict") {
-      results.push({ matchId, approved: false, reason: "Conflict matches require individual review — bulk approval skipped" });
+      results.push({
+        matchId,
+        approved: false,
+        reason: "Conflict matches require individual review — bulk approval skipped",
+      });
       continue;
     }
 
     // No sticker reference means approval cannot proceed
     if (record.match.stickerId === null) {
-      results.push({ matchId, approved: false, reason: "No verified sticker reference — approval requires a sticker selection" });
+      results.push({
+        matchId,
+        approved: false,
+        reason: "No verified sticker reference — approval requires a sticker selection",
+      });
       continue;
     }
 
@@ -1198,6 +1386,7 @@ export async function bulkApproveMatches(matchIds: string[], user: SessionUser) 
         user,
         action: "approve",
         note: "Bulk approval from Matching Results (verified reference required).",
+        dbInstance,
       });
       results.push({ matchId, approved: result.status === "confirmed" });
     } catch (error) {
@@ -1217,9 +1406,12 @@ export async function addStickerDocx(options: {
   filename: string;
   fileSize: number;
   user: SessionUser;
+  dbInstance?: DbLike;
 }) {
+  const dbInstance = options.dbInstance ?? db;
+  const contentHash = createHash("sha256").update(options.buffer).digest("hex");
   const extracted = await extractStickerFromDocx(options.buffer, options.filename);
-  if (!extracted.stickerIdentifier) {
+  if (!extracted.stickerIdentifier || extracted.stickerIdentifier.trim() === "") {
     throw new ApiError(
       422,
       "No sticker identifier could be extracted from this document. Add an explicit identifier label and retry.",
@@ -1227,87 +1419,113 @@ export async function addStickerDocx(options: {
     );
   }
 
-  const duplicates = await db
-    .select({ id: stickerReferences.id })
-    .from(stickerReferences)
-    .where(eq(stickerReferences.stickerIdentifier, extracted.stickerIdentifier));
+  const normalizedIdentifier = extracted.stickerIdentifier.trim().toUpperCase();
+  const extractionStatus = extracted.extractionStatus;
 
-  const extractionStatus =
-    extracted.extractionStatus === "extracted" && duplicates.length > 0
-      ? ("conflicted" as const)
-      : extracted.extractionStatus;
-  const note =
-    duplicates.length > 0
-      ? `Identifier ${extracted.stickerIdentifier} already exists on ${duplicates.length} reference(s). Duplicate identifiers block automatic confirmation until resolved.`
-      : extracted.extractionNote;
+  const result = await withAppTransaction(
+    { op: "sticker_upload_docx", dbInstance },
+    async (tx) => {
+      await acquireDocHashLock19403(tx, contentHash);
+      await acquireStickerIdentifierLocks19402(tx, [normalizedIdentifier]);
 
-  const result = await db.transaction(async (tx) => {
-    const [document] = await tx
-      .insert(stickerDocuments)
-      .values({
-        filename: options.filename,
-        source: "uploaded",
-        fileSize: options.fileSize,
-        uploadedBy: options.user.id,
-        extractionStatus,
-        extractionNote: note,
-        extractedAt: new Date(),
-      })
-      .returning();
+      const existingDocs = await lockStickerDocumentsForUpdate(tx, contentHash);
+      if (existingDocs.length > 0) {
+        throw new ApiError(
+          409,
+          `Duplicate document upload: "${existingDocs[0].filename}" has an identical content hash.`,
+          {
+            code: "DUPLICATE_DOCUMENT_HASH",
+            existingDocumentId: existingDocs[0].id,
+            existingFilename: existingDocs[0].filename,
+          }
+        );
+      }
 
-    const [reference] = await tx
-      .insert(stickerReferences)
-      .values({
-        documentId: document.id,
-        stickerIdentifier: extracted.stickerIdentifier!,
-        productName: extracted.productName ?? "Unidentified product (verify DOCX)",
-        commonName: extracted.commonName,
-        netQuantity: extracted.netQuantity,
-        dimensions: extracted.dimensions,
-        manufacturingMonthYear: extracted.manufacturingMonthYear,
-        batchNumber: extracted.batchNumber,
-        packagedBy: extracted.packagedBy,
-        marketedBy: extracted.marketedBy,
-        countryOfOrigin: extracted.countryOfOrigin,
-        mrp: extracted.mrp !== null ? String(extracted.mrp) : null,
-        customerCare: extracted.customerCare,
-        colorVariant: extracted.colorVariant,
-        sizeVariant: extracted.sizeVariant,
-        category: extracted.familyKey,
-        cmlNumber: extracted.cmlNumber,
-        isStandard: extracted.isStandard,
-        complianceType: extracted.complianceType,
-        complianceYear: extracted.complianceYear,
-        complianceCategory: extracted.complianceCategory,
-        originalExtracted: {
+      const existingStickers = await lockStickerReferencesForUpdate(tx, {
+        identifiers: [normalizedIdentifier],
+      });
+      const activeCollisions = existingStickers.filter((s) => s.status === "active");
+      if (activeCollisions.length > 0) {
+        throw new ApiError(
+          409,
+          `Active sticker reference "${normalizedIdentifier}" already exists in the library. Archive or edit the existing reference instead of creating a duplicate.`,
+          {
+            code: "DUPLICATE_ACTIVE_STICKER_IDENTIFIER",
+            existingStickerId: activeCollisions[0].id,
+            stickerIdentifier: normalizedIdentifier,
+          }
+        );
+      }
+
+      const [document] = await tx
+        .insert(stickerDocuments)
+        .values({
+          filename: options.filename,
+          source: "uploaded",
+          fileSize: options.fileSize,
+          contentHash,
+          uploadedBy: options.user.id,
+          extractionStatus,
+          extractionNote: extracted.extractionNote,
+          extractedAt: new Date(),
+        })
+        .returning();
+
+      const [reference] = await tx
+        .insert(stickerReferences)
+        .values({
+          documentId: document.id,
+          stickerIdentifier: normalizedIdentifier,
+          productName: extracted.productName ?? "Unidentified product (verify DOCX)",
+          commonName: extracted.commonName,
+          netQuantity: extracted.netQuantity,
+          dimensions: extracted.dimensions,
+          manufacturingMonthYear: extracted.manufacturingMonthYear,
+          batchNumber: extracted.batchNumber,
+          packagedBy: extracted.packagedBy,
+          marketedBy: extracted.marketedBy,
+          countryOfOrigin: extracted.countryOfOrigin,
+          mrp: extracted.mrp !== null ? String(extracted.mrp) : null,
+          customerCare: extracted.customerCare,
+          colorVariant: extracted.colorVariant,
+          sizeVariant: extracted.sizeVariant,
+          category: extracted.familyKey,
           cmlNumber: extracted.cmlNumber,
           isStandard: extracted.isStandard,
           complianceType: extracted.complianceType,
           complianceYear: extracted.complianceYear,
           complianceCategory: extracted.complianceCategory,
-        },
-        missingFields: extracted.missingFields,
-        extractionStatus,
-        extractionNote: note,
-        familyKey: extracted.familyKey,
-      })
-      .returning();
+          originalExtracted: {
+            cmlNumber: extracted.cmlNumber,
+            isStandard: extracted.isStandard,
+            complianceType: extracted.complianceType,
+            complianceYear: extracted.complianceYear,
+            complianceCategory: extracted.complianceCategory,
+          },
+          missingFields: extracted.missingFields,
+          extractionStatus,
+          extractionNote: extracted.extractionNote,
+          familyKey: extracted.familyKey,
+          status: "active",
+        })
+        .returning();
 
-    await tx.insert(auditEvents).values({
-      actorId: options.user.id,
-      actorName: options.user.displayName,
-      type: "sticker_document_imported",
-      title: `Sticker reference imported: ${extracted.stickerIdentifier}`,
-      description: `${options.filename} extracted with mammoth (${extracted.missingFields.length} missing field(s)).`,
-    });
+      await tx.insert(auditEvents).values({
+        actorId: options.user.id,
+        actorName: options.user.displayName,
+        type: "sticker_document_imported",
+        title: `Sticker reference imported: ${normalizedIdentifier}`,
+        description: `${options.filename} extracted with mammoth (${extracted.missingFields.length} missing field(s)).`,
+      });
 
-    return { document, reference };
-  });
+      return { document, reference };
+    }
+  );
 
   return {
     documentId: result.document.id,
     stickerId: result.reference.id,
-    stickerIdentifier: extracted.stickerIdentifier,
+    stickerIdentifier: normalizedIdentifier,
     extractionStatus,
     missingFields: extracted.missingFields,
   };
@@ -1320,35 +1538,66 @@ export async function addFamilyMapping(options: {
   csvPattern: string;
   matchField: "product_code" | "scan_identifier";
   note?: string;
+  dbInstance?: DbLike;
 }) {
-  const sticker = await db
-    .select({ id: stickerReferences.id })
-    .from(stickerReferences)
-    .where(eq(stickerReferences.stickerIdentifier, options.stickerIdentifier))
-    .limit(1);
-  if (sticker.length === 0) throw new ApiError(422, "Sticker identifier not found in the library");
+  const dbInstance = options.dbInstance ?? db;
+  const normalizedIdentifier = options.stickerIdentifier.trim().toUpperCase();
+  if (!normalizedIdentifier) {
+    throw new ApiError(422, "Sticker identifier is required");
+  }
 
-  const [mapping] = await db
-    .insert(productFamilyMappings)
-    .values({
-      familyKey: options.familyKey,
-      stickerIdentifier: options.stickerIdentifier,
-      csvPattern: options.csvPattern,
-      matchField: options.matchField,
-      note: options.note ?? null,
-      approvedBy: options.user.id,
-    })
-    .returning();
+  return withAppTransaction(
+    { op: "add_family_mapping", dbInstance },
+    async (tx) => {
+      await acquireStickerIdentifierLocks19402(tx, [normalizedIdentifier]);
+      const lockedStickers = await lockStickerReferencesForUpdate(tx, {
+        identifiers: [normalizedIdentifier],
+      });
 
-  await db.insert(auditEvents).values({
-    actorId: options.user.id,
-    actorName: options.user.displayName,
-    type: "mapping_approved",
-    title: `Mapping approved: ${options.csvPattern} → ${options.stickerIdentifier}`,
-    description: options.note ?? "Explicit family mapping added by administrator.",
-  });
+      if (lockedStickers.length === 0) {
+        throw new ApiError(422, "Sticker identifier not found in the library");
+      }
 
-  return mapping;
+      const activeStickers = lockedStickers.filter((s) => s.status === "active");
+      if (activeStickers.length === 0) {
+        throw new ApiError(
+          409,
+          `Cannot add mapping: sticker "${normalizedIdentifier}" is archived.`,
+          { code: "ARCHIVED_STICKER_CANNOT_MAP" }
+        );
+      }
+      if (activeStickers.length > 1) {
+        throw new ApiError(
+          409,
+          `Multiple active sticker references share "${normalizedIdentifier}"; resolve duplicates before mapping.`,
+          { code: "DUPLICATE_ACTIVE_STICKER_IDENTIFIER" }
+        );
+      }
+
+      const canonicalIdentifier = activeStickers[0].stickerIdentifier.trim().toUpperCase();
+      const [mapping] = await tx
+        .insert(productFamilyMappings)
+        .values({
+          familyKey: options.familyKey.trim(),
+          stickerIdentifier: canonicalIdentifier,
+          csvPattern: options.csvPattern.trim(),
+          matchField: options.matchField,
+          note: options.note ?? null,
+          approvedBy: options.user.id,
+        })
+        .returning();
+
+      await tx.insert(auditEvents).values({
+        actorId: options.user.id,
+        actorName: options.user.displayName,
+        type: "mapping_approved",
+        title: `Mapping approved: ${options.csvPattern.trim()} → ${canonicalIdentifier}`,
+        description: options.note ?? "Explicit family mapping added by administrator.",
+      });
+
+      return mapping;
+    }
+  );
 }
 
 /* ------------------------------------------------------------------ reports */

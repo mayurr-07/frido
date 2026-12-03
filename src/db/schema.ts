@@ -1,6 +1,8 @@
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   boolean,
+  check,
   index,
   integer,
   jsonb,
@@ -96,6 +98,10 @@ export const stickerDocuments = pgTable(
     uploadedBy: uuid("uploaded_by").references(() => users.id, {
       onDelete: "set null",
     }),
+    supersededByDocumentId: uuid("superseded_by_document_id").references(
+      (): AnyPgColumn => stickerDocuments.id,
+      { onDelete: "set null" }
+    ),
     version: integer("version").notNull().default(1),
     extractionStatus: extractionStatusEnum("extraction_status")
       .notNull()
@@ -104,7 +110,14 @@ export const stickerDocuments = pgTable(
     extractedAt: timestamp("extracted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("sticker_documents_filename_idx").on(t.filename)]
+  (t) => [
+    index("sticker_documents_filename_idx").on(t.filename),
+    index("sticker_docs_superseded_by_idx").on(t.supersededByDocumentId),
+    check(
+      "sticker_docs_no_self_supersede_check",
+      sql`${t.supersededByDocumentId} IS NULL OR ${t.supersededByDocumentId} <> ${t.id}`
+    ),
+  ]
 );
 
 export const vendorCmlRecords = pgTable(
@@ -179,6 +192,10 @@ export const stickerReferences = pgTable(
       .default("needs_attention"),
     extractionNote: text("extraction_note"),
     familyKey: text("family_key"),
+    status: text("status").notNull().default("active"),
+    archivedReason: text("archived_reason"),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    archivedBy: uuid("archived_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -186,6 +203,8 @@ export const stickerReferences = pgTable(
     index("sticker_refs_identifier_idx").on(t.stickerIdentifier),
     index("sticker_refs_document_idx").on(t.documentId),
     index("sticker_refs_vendor_idx").on(t.vendorRecordId),
+    index("sticker_refs_status_identifier_idx").on(t.status, t.stickerIdentifier),
+    check("sticker_references_status_check", sql`${t.status} IN ('active', 'archived')`),
   ]
 );
 
@@ -228,11 +247,13 @@ export const csvBatches = pgTable(
     unmatchedCount: integer("unmatched_count").notNull().default(0),
     notes: text("notes"),
     errorMessage: text("error_message"),
+    batchType: text("batch_type").notNull().default("csv_import"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     uniqueIndex("csv_batches_code_unique").on(t.batchCode),
     index("csv_batches_uploaded_at_idx").on(t.uploadedAt),
+    check("csv_batches_batch_type_check", sql`${t.batchType} IN ('csv_import', 'sku_validation')`),
   ]
 );
 
@@ -266,10 +287,15 @@ export const importedProducts = pgTable(
     rawData: jsonb("raw_data").$type<Record<string, string>>().notNull().default({}),
     isValid: boolean("is_valid").notNull().default(true),
     validationIssues: jsonb("validation_issues").$type<string[]>().notNull().default([]),
+    rowKind: text("row_kind").notNull().default("csv_import_row"),
   },
   (t) => [
     index("imported_products_batch_idx").on(t.batchId),
     index("imported_products_code_idx").on(t.productCode),
+    check(
+      "imported_products_row_kind_check",
+      sql`${t.rowKind} IN ('csv_import_row', 'sku_validation_row')`
+    ),
   ]
 );
 
@@ -366,10 +392,21 @@ export const reports = pgTable(
     generatedByName: text("generated_by_name").notNull(),
     generatedAt: timestamp("generated_at", { withTimezone: true }).notNull().defaultNow(),
     productCount: integer("product_count").notNull().default(0),
+    status: text("status").notNull().default("ready"),
+    r2Key: text("r2_key"),
+    fileSize: integer("file_size"),
+    jobId: uuid("job_id"),
+    attemptCount: integer("attempt_count").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(3),
+    workerLeaseId: uuid("worker_lease_id"),
+    lockedAt: timestamp("locked_at", { withTimezone: true }),
+    errorMessage: text("error_message"),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
   },
   (t) => [
     uniqueIndex("reports_code_unique").on(t.reportCode),
     index("reports_batch_idx").on(t.batchId),
+    check("reports_status_check", sql`${t.status} IN ('ready', 'queued', 'processing', 'failed')`),
   ]
 );
 
@@ -390,8 +427,12 @@ export const processingRuns = pgTable(
 );
 
 /* --------------------------------------------------------------- relations */
-export const stickerDocumentRelations = relations(stickerDocuments, ({ many }) => ({
+export const stickerDocumentRelations = relations(stickerDocuments, ({ one, many }) => ({
   references: many(stickerReferences),
+  supersededByDocument: one(stickerDocuments, {
+    fields: [stickerDocuments.supersededByDocumentId],
+    references: [stickerDocuments.id],
+  }),
 }));
 
 export const vendorCmlRelations = relations(vendorCmlRecords, ({ many }) => ({
@@ -406,6 +447,10 @@ export const stickerReferenceRelations = relations(stickerReferences, ({ one }) 
   vendor: one(vendorCmlRecords, {
     fields: [stickerReferences.vendorRecordId],
     references: [vendorCmlRecords.id],
+  }),
+  archivedByUser: one(users, {
+    fields: [stickerReferences.archivedBy],
+    references: [users.id],
   }),
 }));
 
@@ -471,6 +516,13 @@ export const masterProducts = pgTable(
       onDelete: "set null",
     }),
     updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    rowVersion: integer("row_version").notNull().default(1),
+    dimensionUnitSource: text("dimension_unit_source").notNull().default("legacy_unverified"),
+    lengthUnitSource: text("length_unit_source").notNull().default("legacy_unverified"),
+    widthUnitSource: text("width_unit_source").notNull().default("legacy_unverified"),
+    heightUnitSource: text("height_unit_source").notNull().default("legacy_unverified"),
+    dimensionMigrationVersion: integer("dimension_migration_version").notNull().default(0),
+    dimensionPreMigration: jsonb("dimension_pre_migration").$type<Record<string, unknown> | null>(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

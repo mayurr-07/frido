@@ -1,7 +1,8 @@
-import { asc, inArray } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { stickerReferences, vendorCmlRecords } from "@/db/schema";
 import { apiErrorResponse, ApiError, requireAdmin } from "@/server/auth";
+import { normalizeIdentifierKeys } from "@/server/dbLocks";
 import { extractMultiVariantDocx } from "@/server/docx/extract";
 import { VENDOR_CML_ENTRIES, type VendorCmlEntryInput } from "@/lib/vendorCml";
 
@@ -69,9 +70,11 @@ export async function POST(request: Request) {
     const buffer = Buffer.from(await file.arrayBuffer());
     const extraction = await extractMultiVariantDocx(buffer, file.name, vendors);
 
-    const identifiers = extraction.variants.map((v) => v.stickerIdentifier);
+    const normalizedIdentifiers = normalizeIdentifierKeys(
+      extraction.variants.map((v) => v.stickerIdentifier)
+    );
     const existingRows =
-      identifiers.length > 0
+      normalizedIdentifiers.length > 0
         ? await db
             .select({
               id: stickerReferences.id,
@@ -79,15 +82,23 @@ export async function POST(request: Request) {
               documentId: stickerReferences.documentId,
             })
             .from(stickerReferences)
-            .where(inArray(stickerReferences.stickerIdentifier, identifiers))
+            .where(
+              and(
+                eq(stickerReferences.status, "active"),
+                sql`upper(pg_catalog.btrim(${stickerReferences.stickerIdentifier})) IN (${sql.join(
+                  normalizedIdentifiers.map((key) => sql`${key}`),
+                  sql`, `
+                )})`
+              )
+            )
         : [];
 
     const existingMap = new Map(
-      existingRows.map((r) => [r.stickerIdentifier.toUpperCase(), r])
+      existingRows.map((r) => [r.stickerIdentifier.trim().toUpperCase(), r])
     );
 
     const variantsWithExisting = extraction.variants.map((v) => {
-      const found = existingMap.get(v.stickerIdentifier.toUpperCase());
+      const found = existingMap.get(v.stickerIdentifier.trim().toUpperCase());
       return {
         ...v,
         alreadyExistsInLibrary: Boolean(found),

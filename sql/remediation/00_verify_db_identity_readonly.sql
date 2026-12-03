@@ -1,7 +1,7 @@
 -- 00_verify_db_identity_readonly.sql (Read-Only Database Identity & Remediation Baseline Check)
 SELECT
   pg_catalog.current_database() AS database_name,
-  pg_catalog.current_user AS connected_user,
+  current_user AS connected_user,
   pg_catalog.inet_server_addr()::text AS server_addr,
   pg_catalog.inet_server_port() AS server_port,
   pg_catalog.current_setting('server_version') AS server_version,

@@ -18,6 +18,11 @@ import {
   stickerReferences,
 } from "@/db/schema";
 import { apiErrorResponse, ApiError, requireUser } from "@/server/auth";
+import {
+  lockCsvBatchesForUpdate,
+  lockStickerReferencesForUpdate,
+  withAppTransaction,
+} from "@/server/dbLocks";
 import { ENGINE_VERSION } from "@/server/matching/engine";
 import {
   evaluateSkuMatchDecision,
@@ -51,16 +56,33 @@ export async function POST(request: NextRequest) {
       throw new ApiError(400, "productCode is required");
     }
 
-    const [productRows, mappingRows, allStickers] = await Promise.all([
-      db.select().from(masterProducts).where(eq(masterProducts.productCode, productCode)).limit(1),
-      db.select().from(productFamilyMappings).where(eq(productFamilyMappings.isActive, true)),
-      db.select().from(stickerReferences),
-    ]);
+    const productRows = await db
+      .select()
+      .from(masterProducts)
+      .where(eq(masterProducts.productCode, productCode))
+      .limit(1);
 
     const product = productRows[0];
     if (!product) {
       throw new ApiError(404, `SKU "${productCode}" not found in master catalogue`);
     }
+
+    if (product.isValid === false) {
+      throw new ApiError(
+        422,
+        `SKU "${product.productCode}" failed master validation and cannot enter matching.`,
+        {
+          code: "INVALID_PRODUCT_CANNOT_MATCH",
+          productCode: product.productCode,
+          validationIssues: product.validationIssues ?? [],
+        }
+      );
+    }
+
+    const [mappingRows, allStickers] = await Promise.all([
+      db.select().from(productFamilyMappings).where(eq(productFamilyMappings.isActive, true)),
+      db.select().from(stickerReferences).where(eq(stickerReferences.status, "active")),
+    ]);
 
     const masterInput = {
       productCode: product.productCode,
@@ -158,47 +180,66 @@ export async function POST(request: NextRequest) {
     const now = new Date();
     const skuBatchCode = `SKU-VAL-${now.getFullYear()}`;
 
-    const saved = await db.transaction(async (tx) => {
-      // Find or create the dedicated SKU Validation batch for this year
-      let existingBatches = await tx
-        .select()
+    const saved = await withAppTransaction({ op: "sku_validation_match" }, async (tx) => {
+      if (selectedCandidate) {
+        const lockedStickers = await lockStickerReferencesForUpdate(tx, {
+          ids: [selectedCandidate.sticker.id],
+        });
+        const activeSticker = lockedStickers.find((row) => row.status === "active");
+        if (!activeSticker) {
+          throw new ApiError(
+            409,
+            "Selected sticker reference is no longer active; refresh candidates and retry.",
+            { code: "ARCHIVED_STICKER_CANNOT_MATCH", stickerId: selectedCandidate.sticker.id }
+          );
+        }
+      }
+
+      // Ensure the dedicated SKU Validation batch exists, then lock it under Tier 5
+      await tx
+        .insert(csvBatches)
+        .values({
+          batchCode: skuBatchCode,
+          filename: "SKU_Validation_Queue",
+          fileSize: 0,
+          uploadedBy: user.id,
+          uploadedAt: now,
+          processingStatus: "completed",
+          batchType: "sku_validation",
+          engineVersion: ENGINE_VERSION,
+          totalRows: 0,
+          validRows: 0,
+          invalidRows: 0,
+          notes: "Individual SKU validation and sticker matching queue",
+        })
+        .onConflictDoNothing({ target: csvBatches.batchCode });
+
+      const existingBatches = await tx
+        .select({ id: csvBatches.id })
         .from(csvBatches)
         .where(eq(csvBatches.batchCode, skuBatchCode))
         .limit(1);
 
-      let batch = existingBatches[0];
-      if (!batch) {
-        const [created] = await tx
-          .insert(csvBatches)
-          .values({
-            batchCode: skuBatchCode,
-            filename: "SKU_Validation_Queue",
-            fileSize: 0,
-            uploadedBy: user.id,
-            uploadedAt: now,
-            processingStatus: "completed",
-            engineVersion: ENGINE_VERSION,
-            totalRows: 0,
-            validRows: 0,
-            invalidRows: 0,
-            notes: "Individual SKU validation and sticker matching queue",
-          })
-          .returning();
-        batch = created;
+      const batchRef = existingBatches[0];
+      if (!batchRef) {
+        throw new ApiError(500, "Failed to initialize SKU validation batch");
       }
 
-      const [countRow] = await tx
-        .select({ count: sql<number>`count(*)::int` })
+      const [batch] = await lockCsvBatchesForUpdate(tx, [batchRef.id]);
+
+      const [maxRow] = await tx
+        .select({ maxRowNumber: sql<number>`coalesce(max(${importedProducts.rowNumber}), 0)::int` })
         .from(importedProducts)
         .where(eq(importedProducts.batchId, batch.id));
 
-      const nextRowNumber = (countRow?.count ?? 0) + 1;
+      const nextRowNumber = (maxRow?.maxRowNumber ?? 0) + 1;
 
       const [insertedProduct] = await tx
         .insert(importedProducts)
         .values({
           batchId: batch.id,
           rowNumber: nextRowNumber,
+          rowKind: "sku_validation_row",
           categoryCode: product.categoryCode,
           productCode: product.productCode,
           name: product.name,
@@ -245,6 +286,15 @@ export async function POST(request: NextRequest) {
         })
         .returning();
 
+      const [productTotals] = await tx
+        .select({
+          total: sql<number>`count(*)::int`,
+          valid: sql<number>`count(*) filter (where ${importedProducts.isValid} = true)::int`,
+          invalid: sql<number>`count(*) filter (where ${importedProducts.isValid} = false)::int`,
+        })
+        .from(importedProducts)
+        .where(eq(importedProducts.batchId, batch.id));
+
       const totals = await tx
         .select({
           total: sql<number>`count(*)::int`,
@@ -260,8 +310,9 @@ export async function POST(request: NextRequest) {
       await tx
         .update(csvBatches)
         .set({
-          totalRows: t.total,
-          validRows: t.total,
+          totalRows: productTotals?.total ?? t.total,
+          validRows: productTotals?.valid ?? t.total,
+          invalidRows: productTotals?.invalid ?? 0,
           confirmedCount: t.confirmed,
           needsReviewCount: t.needsReview,
           conflictCount: t.conflicts,

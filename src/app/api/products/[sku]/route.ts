@@ -60,6 +60,7 @@ export async function GET(
       rawData: row.rawData,
       isValid: row.isValid,
       validationIssues: row.validationIssues ?? [],
+      rowVersion: row.rowVersion,
       lastSyncedAt: row.lastSyncedAt?.toISOString() ?? null,
     });
   } catch (error) {

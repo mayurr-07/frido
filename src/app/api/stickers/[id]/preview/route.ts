@@ -9,6 +9,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { masterProducts, stickerDocuments, stickerReferences } from "@/db/schema";
 import { apiErrorResponse, requireUser } from "@/server/auth";
+import { assertValidUuid } from "@/server/dbLocks";
 import { compareProductWithSticker } from "@/server/matching/fieldComparator";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +20,8 @@ export async function GET(
 ) {
   try {
     await requireUser();
-    const { id } = await params;
+    const { id: rawId } = await params;
+    const id = assertValidUuid(rawId, "sticker ID");
     const productCode = request.nextUrl.searchParams.get("productCode")?.trim().toUpperCase();
 
     const stickerRows = await db
@@ -127,6 +129,9 @@ export async function GET(
         missingFields: sr.missingFields ?? [],
         extractionStatus: sr.extractionStatus,
         extractionNote: sr.extractionNote ?? undefined,
+        status: sr.status === "archived" ? "archived" : "active",
+        archivedReason: sr.archivedReason ?? undefined,
+        archivedAt: sr.archivedAt ? sr.archivedAt.toISOString() : undefined,
         lastUpdated: sr.updatedAt.toISOString(),
       },
       product: productSummary,

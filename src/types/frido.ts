@@ -110,6 +110,9 @@ export interface StickerReference {
   missingFields: string[];
   extractionStatus: ExtractionStatus;
   extractionNote?: string;
+  status?: "active" | "archived";
+  archivedReason?: string;
+  archivedAt?: string;
   lastUpdated: string;
 }
 
@@ -176,6 +179,7 @@ export interface ItemMasterBatch {
   unmatchedCount: number;
   status: BatchStatus;
   processingStatus: "queued" | "processing" | "completed" | "failed";
+  batchType?: "csv_import" | "sku_validation";
   engineVersion: string;
   errorMessage?: string;
   isDemoSeed?: boolean;
