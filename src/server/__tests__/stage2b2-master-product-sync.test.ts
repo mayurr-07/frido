@@ -735,4 +735,165 @@ describe("Phase 2B Stage 2B-2 — Master Product CSV Sync Concurrency (Mocked Tr
     expect(stmtTimeoutSql).toBeDefined();
     expect(lockTimeoutSql).toBeDefined();
   });
+
+  it("8. Stage 2B-6: >400 SKUs preserves global sorted missing-insert -> sorted FOR UPDATE -> sorted update without chunk-boundary lock inversion", async () => {
+    // Seed a mix of existing SKUs across both >400 chunks:
+    // Chunk 1 (SKU-001..SKU-400) has existing SKUs (including manual edits and stale timestamps)
+    // mixed with missing SKUs (e.g., SKU-005, SKU-399).
+    // Chunk 2 (SKU-401..SKU-460) ALSO has existing SKUs (SKU-410, SKU-450) and missing SKUs (SKU-420).
+    // Previously, locking SKU-010..SKU-400 FOR UPDATE before inserting SKU-005 & SKU-420 caused
+    // FOR UPDATE -> INSERT lock-order inversions across concurrent >400-SKU imports.
+    const initialExisting: Array<ReturnType<typeof makeProductRow>> = [];
+    for (let idx = 1; idx <= 460; idx++) {
+      const code = `SKU-${String(idx).padStart(3, "0")}`;
+      // Leave every 5th SKU missing (~92 missing across both chunks, plus SKU-005, SKU-420 missing)
+      if (idx % 5 === 0) continue;
+      if (idx === 411) {
+        initialExisting.push(
+          makeProductRow({
+            productCode: code,
+            cmlNumber: "MANUAL-411-CML",
+            manualEditedFields: ["cmlNumber"],
+            rowVersion: 2,
+            lastSyncedAt: new Date("2026-12-01T10:00:00Z"),
+          })
+        );
+      } else if (idx === 451) {
+        initialExisting.push(
+          makeProductRow({
+            productCode: code,
+            name: "Newer Committed 451",
+            rowVersion: 7,
+            lastSyncedAt: new Date("2026-12-05T00:00:00Z"), // Newer than sync -> stale skip
+          })
+        );
+      } else {
+        initialExisting.push(
+          makeProductRow({
+            productCode: code,
+            rowVersion: 1,
+            lastSyncedAt: new Date("2026-12-01T10:00:00Z"),
+          })
+        );
+      }
+    }
+
+    // Also simulate a peer concurrently inserting SKU-005 in Chunk 1 AND SKU-420 in Chunk 2
+    // right as Pass 1b runs ON CONFLICT DO NOTHING.
+    const state = createStatefulSyncDb(initialExisting, {
+      beforeMissingInsert: (products) => {
+        if (!products.has("SKU-005")) {
+          products.set(
+            "SKU-005",
+            makeProductRow({
+              productCode: "SKU-005",
+              cmlNumber: "PEER-005-CML",
+              manualEditedFields: ["cmlNumber"],
+              rowVersion: 1,
+              lastSyncedAt: new Date("2026-12-01T10:00:00Z"),
+            })
+          );
+        }
+        if (!products.has("SKU-420")) {
+          products.set(
+            "SKU-420",
+            makeProductRow({
+              productCode: "SKU-420",
+              cmlNumber: "PEER-420-CML",
+              manualEditedFields: ["cmlNumber"],
+              rowVersion: 1,
+              lastSyncedAt: new Date("2026-12-01T10:00:00Z"),
+            })
+          );
+        }
+      },
+    });
+
+    // Reverse the CSV order to stress global normalization + sorting across chunks
+    const csvLines = ["Product Code,Name,MRP,CML Number,IS Standard"];
+    for (let idx = 460; idx >= 1; idx--) {
+      const code = idx % 2 === 0
+        ? `sku-${String(idx).padStart(3, "0")}`
+        : ` SKU-${String(idx).padStart(3, "0")} `;
+      csvLines.push(`${code},Product ${idx},1599,CSV-CML-${idx},IS-NEW-${idx}`);
+    }
+    const parsed = parseItemMasterCsv(csvLines.join("\n"), "large-unsorted.csv");
+
+    const stats = await syncMasterProductsFromCsv({
+      executor: state.makeTxOnly(),
+      parsed,
+      batchId: "b2222222-2222-4222-8222-222222222222",
+      user: ADMIN_USER,
+      syncedAt: new Date("2026-12-03T12:00:00Z"),
+    });
+
+    // 460 total unique SKUs; SKU-451 skipped stale -> 459 insertedOrUpdated; 3 manual edits skipped (SKU-005, SKU-411, SKU-420)
+    expect(stats.skippedStaleRows).toBe(1);
+    expect(stats.skippedManualOverrides).toBe(3);
+    expect(stats.insertedOrUpdated).toBe(459);
+
+    // Inspect exact execution phase ordering in logs:
+    // Phase 1a (discovery selects, forUpdate=false)
+    //   -> Phase 1b (insert onConflictDoNothing across all chunks)
+    //   -> Phase 2 (select FOR UPDATE across all sorted chunks)
+    //   -> Phase 3 (insert onConflictDoUpdate across all sorted chunks)
+    //   -> attribute_edit_history inserts
+    const masterOps = state.logs.filter((l) => l.table === "master_products");
+    const firstNothingIdx = masterOps.findIndex(
+      (l) => l.kind === "insert" && l.onConflictKind === "nothing"
+    );
+    const lastNothingIdx = masterOps.findLastIndex(
+      (l) => l.kind === "insert" && l.onConflictKind === "nothing"
+    );
+    const firstForUpdateIdx = masterOps.findIndex(
+      (l) => l.kind === "select" && l.forUpdate === true
+    );
+    const lastForUpdateIdx = masterOps.findLastIndex(
+      (l) => l.kind === "select" && l.forUpdate === true
+    );
+    const firstDoUpdateIdx = masterOps.findIndex(
+      (l) => l.kind === "insert" && l.onConflictKind === "update"
+    );
+
+    expect(firstNothingIdx).toBeGreaterThan(-1);
+    expect(firstForUpdateIdx).toBeGreaterThan(lastNothingIdx);
+    expect(firstDoUpdateIdx).toBeGreaterThan(lastForUpdateIdx);
+
+    // Zero FOR UPDATE operations interleaved inside Pass 1 (before lastMissingInsert)
+    const anyForUpdateBeforeAllMissingInserts = masterOps
+      .slice(0, lastNothingIdx)
+      .some((l) => l.kind === "select" && l.forUpdate === true);
+    expect(anyForUpdateBeforeAllMissingInserts).toBe(false);
+
+    // Verify FOR UPDATE spans all 460 SKUs strictly in ascending sorted chunk order (400 then 60)
+    const lockSelects = masterOps.filter((l) => l.kind === "select" && l.forUpdate === true);
+    expect(lockSelects).toHaveLength(2);
+    expect(lockSelects[0].params).toHaveLength(400);
+    expect(lockSelects[0].params?.[0]).toBe("SKU-001");
+    expect(lockSelects[0].params?.[399]).toBe("SKU-400");
+    expect(lockSelects[1].params).toHaveLength(60);
+    expect(lockSelects[1].params?.[0]).toBe("SKU-401");
+    expect(lockSelects[1].params?.[59]).toBe("SKU-460");
+
+    // Missing SKUs inserted in Pass 1b stay at rowVersion 1; raced SKUs & existing SKUs bump cleanly
+    const snapshot = state.commitSnapshots().products;
+    expect(snapshot.get("SKU-010")?.rowVersion).toBe(1); // Created in Pass 1b -> NOT double-updated in Pass 3
+    expect(snapshot.get("SKU-015")?.rowVersion).toBe(1);
+    expect(snapshot.get("SKU-460")?.rowVersion).toBe(1);
+
+    // Raced Chunk 1 & Chunk 2 SKUs were locked in Pass 2 & updated safely preserving manual edits
+    expect(snapshot.get("SKU-005")?.cmlNumber).toBe("PEER-005-CML");
+    expect(snapshot.get("SKU-005")?.isStandard).toBe("IS-NEW-5");
+    expect(snapshot.get("SKU-005")?.rowVersion).toBe(2);
+
+    expect(snapshot.get("SKU-420")?.cmlNumber).toBe("PEER-420-CML");
+    expect(snapshot.get("SKU-420")?.isStandard).toBe("IS-NEW-420");
+    expect(snapshot.get("SKU-420")?.rowVersion).toBe(2);
+
+    expect(snapshot.get("SKU-411")?.cmlNumber).toBe("MANUAL-411-CML");
+    expect(snapshot.get("SKU-411")?.rowVersion).toBe(3);
+
+    expect(snapshot.get("SKU-451")?.name).toBe("Newer Committed 451");
+    expect(snapshot.get("SKU-451")?.rowVersion).toBe(7);
+  });
 });

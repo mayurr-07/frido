@@ -310,7 +310,7 @@ describe("Phase 2B Stage 2B-3 — Invalid SKU Matching & Approval Enforcement (M
     it("allows valid master_products (is_valid = true) through the existing Stage 2A SKU validation flow", async () => {
       const { db, ops } = createScriptedDb({
         onSelect: ({ inTx, table, forUpdate }) => {
-          if (!inTx && table === "master_products") {
+          if (table === "master_products" && (!inTx || forUpdate)) {
             return [
               {
                 id: "mp-valid",
@@ -842,6 +842,249 @@ describe("Phase 2B Stage 2B-3 — Invalid SKU Matching & Approval Enforcement (M
       expect(invalidBatch.invalidProducts).toHaveLength(1);
       expect(invalidBatch.invalidProducts[0].productCode).toBe("FR-HIST-BAD");
       expect(invalidBatch.invalidProducts[0].isValid).toBe(false);
+    });
+  });
+
+  describe("4. Stage 2B-5 — POST /api/sku-matches TOCTOU & Tier 6 Lock Enforcement", () => {
+    function makeMasterProduct(overrides: Record<string, unknown> = {}) {
+      return {
+        id: "mp-valid",
+        productCode: "FR-VALID-01",
+        name: "Frido Valid Product",
+        scanIdentifier: "890123",
+        categoryCode: "FOOT",
+        brand: "Frido",
+        color: "Black",
+        size: "M",
+        lengthMm: "300",
+        widthMm: "200",
+        heightMm: "100",
+        weightG: "400",
+        basePrice: "1000",
+        costPrice: "500",
+        mrp: "1499.00",
+        enabled: true,
+        type: "simple",
+        catalogCategory: "Footwear",
+        cmlNumber: null,
+        isStandard: null,
+        complianceType: null,
+        complianceYear: null,
+        complianceCategory: null,
+        rawData: {},
+        isValid: true,
+        validationIssues: [] as string[],
+        ...overrides,
+      };
+    }
+
+    async function callSkuMatchesPost(db: typeof appDb, payload: Record<string, unknown>) {
+      vi.resetModules();
+      vi.doMock("@/db", () => ({ db }));
+      vi.doMock("@/server/auth", async () => {
+        const actual = await vi.importActual<typeof import("@/server/auth")>("@/server/auth");
+        return { ...actual, requireUser: vi.fn(async () => ADMIN_USER) };
+      });
+      const { POST } = await import("@/app/api/sku-matches/route");
+      return POST(
+        new NextRequest("http://localhost:3000/api/sku-matches", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        })
+      );
+    }
+
+    it("rejects product invalidated concurrently between initial read and transaction, rolls back, and inserts zero matching rows", async () => {
+      const preTxProduct = makeMasterProduct({ isValid: true });
+      const lockedInvalidProduct = makeMasterProduct({
+        isValid: false,
+        validationIssues: ["Missing MRP after concurrent CSV sync"],
+      });
+
+      const { db, ops } = createScriptedDb({
+        onSelect: ({ inTx, table, forUpdate }) => {
+          if (!inTx && table === "master_products") return [preTxProduct];
+          if (!inTx && table === "product_family_mappings") return [];
+          if (!inTx && table === "sticker_references") return [makeStickerRow()];
+          if (inTx && table === "sticker_references" && forUpdate) return [makeStickerRow()];
+          if (inTx && table === "csv_batches" && !forUpdate) return [{ id: BATCH_ID_VAL }];
+          if (inTx && table === "csv_batches" && forUpdate) {
+            return [{ id: BATCH_ID_VAL, batchCode: "SKU-VAL-2026" }];
+          }
+          if (inTx && table === "master_products" && forUpdate) return [lockedInvalidProduct];
+          return [];
+        },
+      });
+
+      const res = await callSkuMatchesPost(db, { productCode: "FR-VALID-01", quantity: 1 });
+      expect(res.status).toBe(422);
+
+      const body = (await res.json()) as {
+        ok: boolean;
+        details: { code: string; productCode: string; validationIssues: string[] };
+      };
+      expect(body.ok).toBe(false);
+      expect(body.details.code).toBe("INVALID_PRODUCT_CANNOT_MATCH");
+      expect(body.details.productCode).toBe("FR-VALID-01");
+      expect(body.details.validationIssues).toEqual(["Missing MRP after concurrent CSV sync"]);
+
+      // Strict Tier 3 -> Tier 5 -> Tier 6 lock order acquired before authoritative check
+      const lockOps = ops
+        .filter((o) => o.kind === "select" && o.forUpdate)
+        .map((o) => o.table);
+      expect(lockOps).toEqual(["sticker_references", "csv_batches", "master_products"]);
+
+      // Zero matching/audit writes and clean rollback
+      expect(ops.some((o) => o.kind === "insert" && o.table === "imported_products")).toBe(false);
+      expect(ops.some((o) => o.kind === "insert" && o.table === "match_results")).toBe(false);
+      expect(ops.some((o) => o.kind === "insert" && o.table === "audit_events")).toBe(false);
+      expect(ops.some((o) => o.kind === "update")).toBe(false);
+      expect(ops.some((o) => o.kind === "rollback")).toBe(true);
+      expect(ops.some((o) => o.kind === "commit")).toBe(false);
+    });
+
+    it("rejects with 404 and rolls back cleanly if master_products row disappears before Tier 6 lock", async () => {
+      const { db, ops } = createScriptedDb({
+        onSelect: ({ inTx, table, forUpdate }) => {
+          if (!inTx && table === "master_products") return [makeMasterProduct()];
+          if (!inTx && table === "product_family_mappings") return [];
+          if (!inTx && table === "sticker_references") return [makeStickerRow()];
+          if (inTx && table === "sticker_references" && forUpdate) return [makeStickerRow()];
+          if (inTx && table === "csv_batches" && !forUpdate) return [{ id: BATCH_ID_VAL }];
+          if (inTx && table === "csv_batches" && forUpdate) {
+            return [{ id: BATCH_ID_VAL, batchCode: "SKU-VAL-2026" }];
+          }
+          if (inTx && table === "master_products" && forUpdate) return [];
+          return [];
+        },
+      });
+
+      const res = await callSkuMatchesPost(db, { productCode: "FR-VALID-01" });
+      expect(res.status).toBe(404);
+      expect(ops.some((o) => o.kind === "rollback")).toBe(true);
+      expect(ops.some((o) => o.kind === "insert" && o.table === "imported_products")).toBe(false);
+      expect(ops.some((o) => o.kind === "insert" && o.table === "match_results")).toBe(false);
+    });
+
+    it("uses the locked in-transaction product snapshot instead of stale pre-tx product data for inserts and match status", async () => {
+      const stalePreTxProduct = makeMasterProduct({
+        name: "Stale Pre-Tx Name",
+        mrp: "1499.00", // Matches sticker MRP -> would have been confirmed
+      });
+      const authoritativeLockedProduct = makeMasterProduct({
+        name: "Authoritative Locked Name",
+        mrp: "1999.00", // Differs from sticker MRP 1499.00 -> must recompute as conflict
+      });
+
+      const { db, ops } = createScriptedDb({
+        onSelect: ({ inTx, table, forUpdate }) => {
+          if (!inTx && table === "master_products") return [stalePreTxProduct];
+          if (!inTx && table === "product_family_mappings") return [];
+          if (!inTx && table === "sticker_references") return [makeStickerRow()];
+          if (inTx && table === "sticker_references" && forUpdate) return [makeStickerRow()];
+          if (inTx && table === "csv_batches" && !forUpdate) return [{ id: BATCH_ID_VAL }];
+          if (inTx && table === "csv_batches" && forUpdate) {
+            return [{ id: BATCH_ID_VAL, batchCode: "SKU-VAL-2026" }];
+          }
+          if (inTx && table === "master_products" && forUpdate) {
+            return [authoritativeLockedProduct];
+          }
+          if (inTx && table === "imported_products") {
+            return [{ maxRowNumber: 0, total: 1, valid: 1, invalid: 0 }];
+          }
+          if (inTx && table === "match_results") {
+            return [{ total: 1, confirmed: 0, needsReview: 0, conflicts: 1, unmatched: 0 }];
+          }
+          return [];
+        },
+        onInsert: ({ table }) => {
+          if (table === "imported_products") return [{ id: PRODUCT_ID_VALID }];
+          if (table === "match_results") return [{ id: MATCH_ID_VALID }];
+          return [];
+        },
+      });
+
+      const res = await callSkuMatchesPost(db, { productCode: "FR-VALID-01", quantity: 3 });
+      expect(res.status).toBe(201);
+      const body = (await res.json()) as { matchId: string; status: string };
+      expect(body.status).toBe("conflict");
+
+      // Strict Tier 3 -> Tier 5 -> Tier 6 lock order and NO lower-tier locks after Tier 6
+      const tier3Idx = ops.findIndex((o) => o.kind === "select" && o.table === "sticker_references" && o.forUpdate);
+      const tier5Idx = ops.findIndex((o) => o.kind === "select" && o.table === "csv_batches" && o.forUpdate);
+      const tier6Idx = ops.findIndex((o) => o.kind === "select" && o.table === "master_products" && o.forUpdate);
+      expect(tier3Idx).toBeGreaterThan(-1);
+      expect(tier3Idx).toBeLessThan(tier5Idx);
+      expect(tier5Idx).toBeLessThan(tier6Idx);
+      const locksAfterTier6 = ops.slice(tier6Idx + 1).filter((o) => o.forUpdate);
+      expect(locksAfterTier6).toHaveLength(0);
+
+      // Inserted imported_products & match_results use authoritative locked data
+      const prodInsert = ops.find((o) => o.kind === "insert" && o.table === "imported_products");
+      const prodValues = prodInsert?.values as Record<string, unknown>;
+      expect(prodValues.name).toBe("Authoritative Locked Name");
+      expect(prodValues.mrp).toBe("1999.00");
+
+      const matchInsert = ops.find((o) => o.kind === "insert" && o.table === "match_results");
+      const matchValues = matchInsert?.values as {
+        status: string;
+        attributeComparisons: Array<{ attribute: string; csvValue: string | null; alignment: string }>;
+      };
+      expect(matchValues.status).toBe("conflict");
+      const mrpComp = matchValues.attributeComparisons.find((c) => c.attribute === "MRP");
+      expect(mrpComp?.csvValue).toContain("1999");
+      expect(mrpComp?.alignment).toBe("conflict");
+      expect(ops.some((o) => o.kind === "commit")).toBe(true);
+    });
+
+    it("rejects with 409 CONCURRENT_PRODUCT_CHANGE without acquiring lower-tier locks after Tier 6 if selected candidate drifts", async () => {
+      const preTxProduct = makeMasterProduct({
+        productCode: "FR-DRIFT-01",
+        name: "Original",
+        brand: "Frido",
+      });
+      // Concurrent edit changes productCode/scanIdentifier? No: suppose initial had no candidate (null),
+      // or mapping/scanIdentifier changed so authoritative product selects STICKER_ID_1 when pre-tx selected null.
+      const driftedProduct = makeMasterProduct({
+        productCode: "FR-DRIFT-01",
+        scanIdentifier: "FR-VALID-01",
+      });
+
+      const { db, ops } = createScriptedDb({
+        onSelect: ({ inTx, table, forUpdate }) => {
+          if (!inTx && table === "master_products") return [{ ...preTxProduct, scanIdentifier: null, categoryCode: "OTHER", name: "Unmatched Something" }];
+          if (!inTx && table === "product_family_mappings") {
+            return [
+              {
+                id: "map-1",
+                familyKey: "FR-VALID",
+                stickerIdentifier: "FR-VALID-01",
+                csvPattern: "FR-VALID-01",
+                matchField: "scan_identifier",
+                isActive: true,
+              },
+            ];
+          }
+          if (!inTx && table === "sticker_references") return [makeStickerRow()];
+          if (inTx && table === "csv_batches" && !forUpdate) return [{ id: BATCH_ID_VAL }];
+          if (inTx && table === "csv_batches" && forUpdate) {
+            return [{ id: BATCH_ID_VAL, batchCode: "SKU-VAL-2026" }];
+          }
+          if (inTx && table === "master_products" && forUpdate) return [driftedProduct];
+          return [];
+        },
+      });
+
+      const res = await callSkuMatchesPost(db, { productCode: "FR-DRIFT-01" });
+      expect(res.status).toBe(409);
+      const body = (await res.json()) as { details: { code: string } };
+      expect(body.details.code).toBe("CONCURRENT_PRODUCT_CHANGE");
+
+      // Only Tier 5 -> Tier 6 locks were acquired; never Tier 3 after Tier 6
+      const lockOps = ops.filter((o) => o.kind === "select" && o.forUpdate).map((o) => o.table);
+      expect(lockOps).toEqual(["csv_batches", "master_products"]);
+      expect(ops.some((o) => o.kind === "rollback")).toBe(true);
     });
   });
 });

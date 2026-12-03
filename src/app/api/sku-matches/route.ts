@@ -20,6 +20,7 @@ import {
 import { apiErrorResponse, ApiError, requireUser } from "@/server/auth";
 import {
   lockCsvBatchesForUpdate,
+  lockMasterProductsForUpdate,
   lockStickerReferencesForUpdate,
   withAppTransaction,
 } from "@/server/dbLocks";
@@ -41,6 +42,118 @@ const ALIGNMENT_MAP: Record<string, "match" | "differs" | "missing" | "conflict"
   NOT_APPLICABLE: "missing",
 };
 
+function evaluateSkuMatching(
+  product: typeof masterProducts.$inferSelect,
+  stickers: Array<typeof stickerReferences.$inferSelect>,
+  mappingRows: Array<typeof productFamilyMappings.$inferSelect>,
+  requestedStickerId?: string | null
+) {
+  const masterInput = {
+    productCode: product.productCode,
+    name: product.name,
+    scanIdentifier: product.scanIdentifier,
+    categoryCode: product.categoryCode,
+    brand: product.brand,
+    color: product.color,
+    size: product.size,
+    lengthMm: product.lengthMm,
+    widthMm: product.widthMm,
+    heightMm: product.heightMm,
+    weightG: product.weightG,
+    mrp: product.mrp,
+    basePrice: product.basePrice,
+    costPrice: product.costPrice,
+    type: product.type,
+    catalogCategory: product.catalogCategory,
+    cmlNumber: product.cmlNumber,
+    isStandard: product.isStandard,
+    complianceType: product.complianceType,
+    complianceYear: product.complianceYear,
+    complianceCategory: product.complianceCategory,
+    rawData: product.rawData,
+  };
+
+  const candidates = resolveStickerCandidates(
+    masterInput,
+    stickers.map((s) => ({ ...s, mrp: s.mrp ? Number(s.mrp) : null })),
+    mappingRows
+  );
+
+  const {
+    selectedCandidate,
+    status,
+    conflictWarnings,
+    reviewReason,
+  } = evaluateSkuMatchDecision(candidates, requestedStickerId);
+
+  const matchType = !selectedCandidate
+    ? ("no_reference" as const)
+    : selectedCandidate.ruleTier === "approved_mapping"
+    ? ("exact_approved_mapping" as const)
+    : selectedCandidate.ruleTier === "exact_identifier"
+    ? ("exact_identifier" as const)
+    : ("attribute_candidate" as const);
+
+  const ruleId = !selectedCandidate
+    ? "R5_NO_CANDIDATE"
+    : selectedCandidate.ruleTier === "approved_mapping"
+    ? "R1_EXACT_APPROVED_MAPPING"
+    : selectedCandidate.ruleTier === "exact_identifier"
+    ? "R2_EXACT_IDENTIFIER"
+    : "R4_ATTRIBUTE_CANDIDATE";
+
+  const attributeComparisons = selectedCandidate
+    ? selectedCandidate.comparison.rows
+        .filter((r) => r.status !== "NOT_APPLICABLE")
+        .map((r) => ({
+          attribute: r.label,
+          csvValue: r.masterValue ?? null,
+          stickerValue: r.stickerValue ?? null,
+          alignment:
+            r.canonicalKey === "mrp" && r.status === "MISMATCH"
+              ? ("conflict" as const)
+              : ALIGNMENT_MAP[r.status] ?? ("missing" as const),
+        }))
+    : [];
+
+  const evidence = selectedCandidate
+    ? [
+        {
+          code: `SKU-${selectedCandidate.ruleTier.toUpperCase()}`,
+          type: (status === "confirmed" ? "positive" : status === "conflict" ? "conflict" : "warning") as
+            | "positive"
+            | "conflict"
+            | "warning",
+          title: selectedCandidate.matchReason,
+          detail: `${selectedCandidate.comparison.matchCount} field(s) match, ${selectedCandidate.comparison.mismatchCount} mismatch, ${selectedCandidate.comparison.missingCount} missing.${
+            selectedCandidate.comparison.blockingReasons.length > 0
+              ? ` ${selectedCandidate.comparison.blockingReasons.join(" ")}`
+              : ""
+          }`,
+        },
+      ]
+    : [
+        {
+          code: "N-NO-CANDIDATE",
+          type: "neutral" as const,
+          title: "No matching reference found",
+          detail: `No sticker reference matched SKU ${product.productCode}.`,
+        },
+      ];
+
+  return {
+    candidates,
+    selectedCandidate,
+    status,
+    conflictWarnings,
+    reviewReason,
+    matchType,
+    ruleId,
+    attributeComparisons,
+    evidence,
+  };
+}
+
 export async function POST(request: NextRequest) {
   try {
     const user = await requireUser();
@@ -56,25 +169,26 @@ export async function POST(request: NextRequest) {
       throw new ApiError(400, "productCode is required");
     }
 
-    const productRows = await db
+    // Fast unlocked pre-check & candidate discovery optimization (not authoritative).
+    const preCheckRows = await db
       .select()
       .from(masterProducts)
       .where(eq(masterProducts.productCode, productCode))
       .limit(1);
 
-    const product = productRows[0];
-    if (!product) {
+    const preCheckProduct = preCheckRows[0];
+    if (!preCheckProduct) {
       throw new ApiError(404, `SKU "${productCode}" not found in master catalogue`);
     }
 
-    if (product.isValid === false) {
+    if (preCheckProduct.isValid === false) {
       throw new ApiError(
         422,
-        `SKU "${product.productCode}" failed master validation and cannot enter matching.`,
+        `SKU "${preCheckProduct.productCode}" failed master validation and cannot enter matching.`,
         {
           code: "INVALID_PRODUCT_CANNOT_MATCH",
-          productCode: product.productCode,
-          validationIssues: product.validationIssues ?? [],
+          productCode: preCheckProduct.productCode,
+          validationIssues: preCheckProduct.validationIssues ?? [],
         }
       );
     }
@@ -84,115 +198,35 @@ export async function POST(request: NextRequest) {
       db.select().from(stickerReferences).where(eq(stickerReferences.status, "active")),
     ]);
 
-    const masterInput = {
-      productCode: product.productCode,
-      name: product.name,
-      scanIdentifier: product.scanIdentifier,
-      categoryCode: product.categoryCode,
-      brand: product.brand,
-      color: product.color,
-      size: product.size,
-      lengthMm: product.lengthMm,
-      widthMm: product.widthMm,
-      heightMm: product.heightMm,
-      weightG: product.weightG,
-      mrp: product.mrp,
-      basePrice: product.basePrice,
-      costPrice: product.costPrice,
-      type: product.type,
-      catalogCategory: product.catalogCategory,
-      cmlNumber: product.cmlNumber,
-      isStandard: product.isStandard,
-      complianceType: product.complianceType,
-      complianceYear: product.complianceYear,
-      complianceCategory: product.complianceCategory,
-      rawData: product.rawData,
-    };
-
-    const candidates = resolveStickerCandidates(
-      masterInput,
-      allStickers.map((s) => ({ ...s, mrp: s.mrp ? Number(s.mrp) : null })),
-      mappingRows
+    const preTxEvaluation = evaluateSkuMatching(
+      preCheckProduct,
+      allStickers,
+      mappingRows,
+      body.stickerId
     );
-
-    const {
-      selectedCandidate,
-      status,
-      conflictWarnings,
-      reviewReason,
-    } = evaluateSkuMatchDecision(candidates, body.stickerId);
-
-    const matchType = !selectedCandidate
-      ? "no_reference"
-      : selectedCandidate.ruleTier === "approved_mapping"
-      ? "exact_approved_mapping"
-      : selectedCandidate.ruleTier === "exact_identifier"
-      ? "exact_identifier"
-      : "attribute_candidate";
-
-    const ruleId = !selectedCandidate
-      ? "R5_NO_CANDIDATE"
-      : selectedCandidate.ruleTier === "approved_mapping"
-      ? "R1_EXACT_APPROVED_MAPPING"
-      : selectedCandidate.ruleTier === "exact_identifier"
-      ? "R2_EXACT_IDENTIFIER"
-      : "R4_ATTRIBUTE_CANDIDATE";
-
-    const attributeComparisons = selectedCandidate
-      ? selectedCandidate.comparison.rows
-          .filter((r) => r.status !== "NOT_APPLICABLE")
-          .map((r) => ({
-            attribute: r.label,
-            csvValue: r.masterValue ?? null,
-            stickerValue: r.stickerValue ?? null,
-            alignment:
-              r.canonicalKey === "mrp" && r.status === "MISMATCH"
-                ? "conflict"
-                : ALIGNMENT_MAP[r.status] ?? "missing",
-          }))
-      : [];
-
-    const evidence = selectedCandidate
-      ? [
-          {
-            code: `SKU-${selectedCandidate.ruleTier.toUpperCase()}`,
-            type: (status === "confirmed" ? "positive" : status === "conflict" ? "conflict" : "warning") as
-              | "positive"
-              | "conflict"
-              | "warning",
-            title: selectedCandidate.matchReason,
-            detail: `${selectedCandidate.comparison.matchCount} field(s) match, ${selectedCandidate.comparison.mismatchCount} mismatch, ${selectedCandidate.comparison.missingCount} missing.${
-              selectedCandidate.comparison.blockingReasons.length > 0
-                ? ` ${selectedCandidate.comparison.blockingReasons.join(" ")}`
-                : ""
-            }`,
-          },
-        ]
-      : [
-          {
-            code: "N-NO-CANDIDATE",
-            type: "neutral" as const,
-            title: "No matching reference found",
-            detail: `No sticker reference matched SKU ${product.productCode}.`,
-          },
-        ];
+    const preTxSelectedStickerId = preTxEvaluation.selectedCandidate?.sticker.id ?? null;
 
     const now = new Date();
     const skuBatchCode = `SKU-VAL-${now.getFullYear()}`;
 
     const saved = await withAppTransaction({ op: "sku_validation_match" }, async (tx) => {
-      if (selectedCandidate) {
+      // Lock order: Tier 3 (sticker_references) -> Tier 5 (csv_batches) -> Tier 6 (master_products)
+      let effectiveStickers = allStickers;
+      if (preTxSelectedStickerId) {
         const lockedStickers = await lockStickerReferencesForUpdate(tx, {
-          ids: [selectedCandidate.sticker.id],
+          ids: [preTxSelectedStickerId],
         });
         const activeSticker = lockedStickers.find((row) => row.status === "active");
         if (!activeSticker) {
           throw new ApiError(
             409,
             "Selected sticker reference is no longer active; refresh candidates and retry.",
-            { code: "ARCHIVED_STICKER_CANNOT_MATCH", stickerId: selectedCandidate.sticker.id }
+            { code: "ARCHIVED_STICKER_CANNOT_MATCH", stickerId: preTxSelectedStickerId }
           );
         }
+        effectiveStickers = allStickers.map((row) =>
+          row.id === activeSticker.id ? activeSticker : row
+        );
       }
 
       // Ensure the dedicated SKU Validation batch exists, then lock it under Tier 5
@@ -226,6 +260,52 @@ export async function POST(request: NextRequest) {
       }
 
       const [batch] = await lockCsvBatchesForUpdate(tx, [batchRef.id]);
+
+      // Tier 6: Lock and re-read authoritative master_products row inside the transaction
+      const lockedProducts = await lockMasterProductsForUpdate(tx, [productCode]);
+      const product = lockedProducts[0];
+      if (!product) {
+        throw new ApiError(404, `SKU "${productCode}" not found in master catalogue`);
+      }
+
+      if (product.isValid === false) {
+        throw new ApiError(
+          422,
+          `SKU "${product.productCode}" failed master validation and cannot enter matching.`,
+          {
+            code: "INVALID_PRODUCT_CANNOT_MATCH",
+            productCode: product.productCode,
+            validationIssues: product.validationIssues ?? [],
+          }
+        );
+      }
+
+      // Recompute matching against the authoritative locked product (never rely on stale pre-tx snapshot)
+      const {
+        candidates,
+        selectedCandidate,
+        status,
+        conflictWarnings,
+        reviewReason,
+        matchType,
+        ruleId,
+        attributeComparisons,
+        evidence,
+      } = evaluateSkuMatching(product, effectiveStickers, mappingRows, body.stickerId);
+
+      const currentSelectedStickerId = selectedCandidate?.sticker.id ?? null;
+      if (currentSelectedStickerId !== preTxSelectedStickerId) {
+        throw new ApiError(
+          409,
+          "Product or sticker candidates changed concurrently; refresh and retry matching.",
+          {
+            code: "CONCURRENT_PRODUCT_CHANGE",
+            productCode: product.productCode,
+            previousStickerId: preTxSelectedStickerId,
+            currentStickerId: currentSelectedStickerId,
+          }
+        );
+      }
 
       const [maxRow] = await tx
         .select({ maxRowNumber: sql<number>`coalesce(max(${importedProducts.rowNumber}), 0)::int` })

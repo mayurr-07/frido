@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { inArray, sql } from "drizzle-orm";
 import { attributeEditHistory, masterProducts } from "@/db/schema";
 import { COMPLIANCE_FIELD_KEYS, type ComplianceFieldKey } from "@/lib/compliance";
 import type { ParsedCsv, ParsedProductData } from "@/lib/csv";
@@ -142,10 +142,13 @@ function buildMasterUpsertRow(
  * Synchronizes unique valid SKUs from a parsed Item Master CSV into `master_products`.
  *
  * Requires an active transaction executor (`TxExecutor`) — no bare-DB fallback is allowed.
- * Locks existing rows deterministically via Tier 6 (`lockMasterProductsForUpdate`) before
- * evaluating `manualEditedFields` / `lastSyncedAt` / `row_version`, inserts missing rows
- * with `ON CONFLICT DO NOTHING` (+ re-locking any concurrently inserted SKUs), and
- * increments `row_version` atomically for updated products.
+ * Preserves a single globally deterministic acquisition order across chunks:
+ * 1. Discover & insert missing SKUs in globally sorted chunks (`ON CONFLICT DO NOTHING`)
+ *    before acquiring any `FOR UPDATE` locks (prevents chunk-boundary `FOR UPDATE` -> `INSERT` inversions).
+ * 2. Lock and snapshot all target SKUs (existing, newly inserted, and concurrently raced)
+ *    via Tier 6 (`lockMasterProductsForUpdate`) in globally sorted ascending chunks.
+ * 3. Merge compliance fields against the locked authoritative snapshot, enforce
+ *    optimistic `row_version` updates (`+ 1`), and write `attribute_edit_history` atomically.
  */
 export async function syncMasterProductsFromCsv(options: {
   executor: TxExecutor;
@@ -189,136 +192,152 @@ export async function syncMasterProductsFromCsv(options: {
   let skippedStaleRows = 0;
   const historyRows: Array<typeof attributeEditHistory.$inferInsert> = [];
 
-  for (let i = 0; i < dedupedRows.length; i += CHUNK_SIZE) {
-    const slice = dedupedRows.slice(i, i + CHUNK_SIZE);
-    const skus = slice.map((r) => r.data.productCode);
+  // Pass 1a: Unlocked existence discovery across globally sorted chunks (no FOR UPDATE held).
+  const discoveredExistingSkus = new Set<string>();
+  for (let i = 0; i < sortedSkus.length; i += CHUNK_SIZE) {
+    const chunkSkus = sortedSkus.slice(i, i + CHUNK_SIZE);
+    const existingCodeRows = await exec
+      .select({ productCode: masterProducts.productCode })
+      .from(masterProducts)
+      .where(inArray(masterProducts.productCode, chunkSkus));
+    for (const r of existingCodeRows) {
+      discoveredExistingSkus.add(r.productCode);
+    }
+  }
 
-    // 1. Lock all currently existing SKUs in canonical ascending product_code order.
-    const lockedExisting = await lockMasterProductsForUpdate(exec, skus);
-    const existingBySku = new Map(lockedExisting.map((row) => [row.productCode, row]));
+  // Pass 1b: Insert missing SKUs in strictly ascending global product_code chunks.
+  const insertedByThisTx = new Set<string>();
+  const globalMissingRows = dedupedRows.filter(
+    (r) => !discoveredExistingSkus.has(r.data.productCode)
+  );
+  for (let i = 0; i < globalMissingRows.length; i += CHUNK_SIZE) {
+    const missingSlice = globalMissingRows.slice(i, i + CHUNK_SIZE);
+    const insertValues = missingSlice.map((row) => {
+      const merged = computeMergedComplianceFields(null, row.data, detectedSet);
+      return buildMasterUpsertRow(row, merged.values, options.batchId, syncedAt, [], 1);
+    });
 
-    // 2. Insert missing SKUs safely; re-lock any SKUs concurrently inserted by a peer tx.
-    const missingRows = slice.filter((r) => !existingBySku.has(r.data.productCode));
-    if (missingRows.length > 0) {
-      const insertValues = missingRows.map((row) => {
-        const merged = computeMergedComplianceFields(null, row.data, detectedSet);
-        return buildMasterUpsertRow(row, merged.values, options.batchId, syncedAt, [], 1);
-      });
+    const inserted = await exec
+      .insert(masterProducts)
+      .values(insertValues)
+      .onConflictDoNothing({ target: masterProducts.productCode })
+      .returning({ productCode: masterProducts.productCode });
 
-      const inserted = await exec
-        .insert(masterProducts)
-        .values(insertValues)
-        .onConflictDoNothing({ target: masterProducts.productCode })
-        .returning({ productCode: masterProducts.productCode });
+    for (const r of inserted) {
+      insertedByThisTx.add(r.productCode);
+    }
+    insertedOrUpdated += inserted.length;
+  }
 
-      const insertedSkuSet = new Set(inserted.map((r) => r.productCode));
-      insertedOrUpdated += insertedSkuSet.size;
+  // Pass 2: Acquire Tier 6 FOR UPDATE locks across ALL target SKUs in one global
+  // ascending product_code order (locks existing, newly inserted, and any concurrently raced SKUs).
+  const lockedSnapshotBySku = new Map<string, typeof masterProducts.$inferSelect>();
+  for (let i = 0; i < sortedSkus.length; i += CHUNK_SIZE) {
+    const chunkSkus = sortedSkus.slice(i, i + CHUNK_SIZE);
+    const lockedChunk = await lockMasterProductsForUpdate(exec, chunkSkus);
+    for (const row of lockedChunk) {
+      lockedSnapshotBySku.set(row.productCode, row);
+    }
+  }
 
-      const racedSkus = missingRows
-        .map((r) => r.data.productCode)
-        .filter((sku) => !insertedSkuSet.has(sku));
-
-      if (racedSkus.length > 0) {
-        const racedLocked = await lockMasterProductsForUpdate(exec, racedSkus);
-        for (const row of racedLocked) {
-          existingBySku.set(row.productCode, row);
-        }
-      }
+  // Pass 3: After all locks are held and authoritative snapshots are read, merge and update
+  // pre-existing / concurrently raced rows in globally sorted chunks.
+  const allUpdateValues: Array<ReturnType<typeof buildMasterUpsertRow>> = [];
+  for (const row of dedupedRows) {
+    if (insertedByThisTx.has(row.data.productCode)) {
+      continue;
     }
 
-    // 3. Merge compliance fields & update existing locked rows using their current locked snapshot.
-    const updateValues: Array<ReturnType<typeof buildMasterUpsertRow>> = [];
-    for (const row of slice) {
-      const existing = existingBySku.get(row.data.productCode);
-      if (!existing) continue;
+    const existing = lockedSnapshotBySku.get(row.data.productCode);
+    if (!existing) continue;
 
-      if (existing.lastSyncedAt && syncedAt.getTime() < existing.lastSyncedAt.getTime()) {
-        skippedStaleRows++;
-        continue;
-      }
+    if (existing.lastSyncedAt && syncedAt.getTime() < existing.lastSyncedAt.getTime()) {
+      skippedStaleRows++;
+      continue;
+    }
 
-      const merged = computeMergedComplianceFields(existing, row.data, detectedSet);
+    const merged = computeMergedComplianceFields(existing, row.data, detectedSet);
 
-      for (const log of merged.auditLogs) {
-        if (log.source === "csv_reimport_skipped") skippedManualOverrides++;
-        historyRows.push({
-          entityType: "master_product",
-          entityKey: row.data.productCode,
-          fieldName: log.fieldName,
-          oldValue: log.oldValue,
-          newValue: log.newValue,
-          source: log.source,
-          editedBy: options.user.id,
-          editedByName: options.user.displayName,
-          editedAt: syncedAt,
-        });
-      }
+    for (const log of merged.auditLogs) {
+      if (log.source === "csv_reimport_skipped") skippedManualOverrides++;
+      historyRows.push({
+        entityType: "master_product",
+        entityKey: row.data.productCode,
+        fieldName: log.fieldName,
+        oldValue: log.oldValue,
+        newValue: log.newValue,
+        source: log.source,
+        editedBy: options.user.id,
+        editedByName: options.user.displayName,
+        editedAt: syncedAt,
+      });
+    }
 
-      updateValues.push(
-        buildMasterUpsertRow(
-          row,
-          merged.values,
-          options.batchId,
-          syncedAt,
-          existing.manualEditedFields ?? [],
-          existing.rowVersion
-        )
+    allUpdateValues.push(
+      buildMasterUpsertRow(
+        row,
+        merged.values,
+        options.batchId,
+        syncedAt,
+        existing.manualEditedFields ?? [],
+        existing.rowVersion
+      )
+    );
+  }
+
+  for (let i = 0; i < allUpdateValues.length; i += CHUNK_SIZE) {
+    const updateSlice = allUpdateValues.slice(i, i + CHUNK_SIZE);
+    const updatedRows = await exec
+      .insert(masterProducts)
+      .values(updateSlice)
+      .onConflictDoUpdate({
+        target: masterProducts.productCode,
+        setWhere: sql`${masterProducts.rowVersion} = excluded.row_version`,
+        set: {
+          categoryCode: sql`excluded.category_code`,
+          name: sql`excluded.name`,
+          scanIdentifier: sql`excluded.scan_identifier`,
+          brand: sql`excluded.brand`,
+          color: sql`excluded.color`,
+          size: sql`excluded.size`,
+          lengthMm: sql`excluded.length_mm`,
+          widthMm: sql`excluded.width_mm`,
+          heightMm: sql`excluded.height_mm`,
+          weightG: sql`excluded.weight_g`,
+          basePrice: sql`excluded.base_price`,
+          costPrice: sql`excluded.cost_price`,
+          mrp: sql`excluded.mrp`,
+          enabled: sql`excluded.enabled`,
+          type: sql`excluded.type`,
+          catalogCategory: sql`excluded.catalog_category`,
+          cmlNumber: sql`excluded.cml_number`,
+          isStandard: sql`excluded.is_standard`,
+          complianceType: sql`excluded.compliance_type`,
+          complianceYear: sql`excluded.compliance_year`,
+          complianceCategory: sql`excluded.compliance_category`,
+          rawData: sql`excluded.raw_data`,
+          isValid: sql`excluded.is_valid`,
+          validationIssues: sql`excluded.validation_issues`,
+          importedFromBatchId: sql`excluded.imported_from_batch_id`,
+          lastSyncedAt: sql`excluded.last_synced_at`,
+          rowVersion: sql`${masterProducts.rowVersion} + 1`,
+        },
+      })
+      .returning({ productCode: masterProducts.productCode });
+
+    if (updatedRows.length !== updateSlice.length) {
+      throw new ApiError(
+        409,
+        "Concurrent modification detected during master product CSV synchronization. Retry the upload.",
+        {
+          code: "STALE_PRODUCT_VERSION",
+          expectedCount: updateSlice.length,
+          actualUpdatedCount: updatedRows.length,
+        }
       );
     }
 
-    if (updateValues.length > 0) {
-      const updatedRows = await exec
-        .insert(masterProducts)
-        .values(updateValues)
-        .onConflictDoUpdate({
-          target: masterProducts.productCode,
-          setWhere: sql`${masterProducts.rowVersion} = excluded.row_version`,
-          set: {
-            categoryCode: sql`excluded.category_code`,
-            name: sql`excluded.name`,
-            scanIdentifier: sql`excluded.scan_identifier`,
-            brand: sql`excluded.brand`,
-            color: sql`excluded.color`,
-            size: sql`excluded.size`,
-            lengthMm: sql`excluded.length_mm`,
-            widthMm: sql`excluded.width_mm`,
-            heightMm: sql`excluded.height_mm`,
-            weightG: sql`excluded.weight_g`,
-            basePrice: sql`excluded.base_price`,
-            costPrice: sql`excluded.cost_price`,
-            mrp: sql`excluded.mrp`,
-            enabled: sql`excluded.enabled`,
-            type: sql`excluded.type`,
-            catalogCategory: sql`excluded.catalog_category`,
-            cmlNumber: sql`excluded.cml_number`,
-            isStandard: sql`excluded.is_standard`,
-            complianceType: sql`excluded.compliance_type`,
-            complianceYear: sql`excluded.compliance_year`,
-            complianceCategory: sql`excluded.compliance_category`,
-            rawData: sql`excluded.raw_data`,
-            isValid: sql`excluded.is_valid`,
-            validationIssues: sql`excluded.validation_issues`,
-            importedFromBatchId: sql`excluded.imported_from_batch_id`,
-            lastSyncedAt: sql`excluded.last_synced_at`,
-            rowVersion: sql`${masterProducts.rowVersion} + 1`,
-          },
-        })
-        .returning({ productCode: masterProducts.productCode });
-
-      if (updatedRows.length !== updateValues.length) {
-        throw new ApiError(
-          409,
-          "Concurrent modification detected during master product CSV synchronization. Retry the upload.",
-          {
-            code: "STALE_PRODUCT_VERSION",
-            expectedCount: updateValues.length,
-            actualUpdatedCount: updatedRows.length,
-          }
-        );
-      }
-
-      insertedOrUpdated += updatedRows.length;
-    }
+    insertedOrUpdated += updatedRows.length;
   }
 
   for (let i = 0; i < historyRows.length; i += CHUNK_SIZE) {

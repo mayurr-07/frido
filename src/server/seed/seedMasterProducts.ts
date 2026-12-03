@@ -9,7 +9,7 @@
  */
 
 import path from "node:path";
-import { sql } from "drizzle-orm";
+import { inArray, sql } from "drizzle-orm";
 import type { db as appDb, pool as appPool } from "@/db";
 import { auditEvents, masterProducts } from "@/db/schema";
 import {
@@ -185,111 +185,122 @@ export async function runSeedMasterProducts(options?: {
         let updatedCount = 0;
         let skippedStale = 0;
 
-        for (let i = 0; i < orderedRows.length; i += CHUNK_SIZE) {
-          const slice = orderedRows.slice(i, i + CHUNK_SIZE);
-          const sliceSkus = slice.map((r) => r.product_code);
+        // Pass 1a: Unlocked existence discovery across globally sorted chunks
+        const discoveredExistingSkus = new Set<string>();
+        for (let i = 0; i < sortedSkus.length; i += CHUNK_SIZE) {
+          const chunkSkus = sortedSkus.slice(i, i + CHUNK_SIZE);
+          const existingCodeRows = await tx
+            .select({ productCode: masterProducts.productCode })
+            .from(masterProducts)
+            .where(inArray(masterProducts.productCode, chunkSkus));
+          for (const r of existingCodeRows) {
+            discoveredExistingSkus.add(r.productCode);
+          }
+        }
 
-          // 1. Acquire Tier 6 FOR UPDATE row locks in deterministic ascending product_code order
-          const lockedExisting = await lockMasterProductsForUpdate(tx, sliceSkus);
-          const existingBySku = new Map(lockedExisting.map((row) => [row.productCode, row]));
+        // Pass 1b: Insert missing SKUs cleanly in globally sorted chunks before any FOR UPDATE locks
+        const insertedByThisTx = new Set<string>();
+        const globalMissingRows = orderedRows.filter(
+          (r) => !discoveredExistingSkus.has(r.product_code)
+        );
+        for (let i = 0; i < globalMissingRows.length; i += CHUNK_SIZE) {
+          const missingSlice = globalMissingRows.slice(i, i + CHUNK_SIZE);
+          const insertValues = missingSlice.map((r) =>
+            buildSeedRowValues(r, 1, new Date(r.source_uploaded_at))
+          );
+          const inserted = await tx
+            .insert(masterProducts)
+            .values(insertValues)
+            .onConflictDoNothing({ target: masterProducts.productCode })
+            .returning({ productCode: masterProducts.productCode });
 
-          // 2. Insert missing SKUs cleanly and re-lock any raced inserts
-          const missingRows = slice.filter((r) => !existingBySku.has(r.product_code));
-          if (missingRows.length > 0) {
-            const insertValues = missingRows.map((r) =>
-              buildSeedRowValues(r, 1, new Date(r.source_uploaded_at))
-            );
-            const inserted = await tx
-              .insert(masterProducts)
-              .values(insertValues)
-              .onConflictDoNothing({ target: masterProducts.productCode })
-              .returning({ productCode: masterProducts.productCode });
+          for (const r of inserted) {
+            insertedByThisTx.add(r.productCode);
+          }
+          insertedCount += inserted.length;
+        }
 
-            const insertedSet = new Set(inserted.map((r) => r.productCode));
-            insertedCount += insertedSet.size;
+        // Pass 2: Acquire Tier 6 FOR UPDATE row locks across ALL target SKUs in global ascending order
+        const existingBySku = new Map<string, typeof masterProducts.$inferSelect>();
+        for (let i = 0; i < sortedSkus.length; i += CHUNK_SIZE) {
+          const chunkSkus = sortedSkus.slice(i, i + CHUNK_SIZE);
+          const lockedChunk = await lockMasterProductsForUpdate(tx, chunkSkus);
+          for (const row of lockedChunk) {
+            existingBySku.set(row.productCode, row);
+          }
+        }
 
-            const racedSkus = missingRows
-              .map((r) => r.product_code)
-              .filter((sku) => !insertedSet.has(sku));
+        // Pass 3: Update locked pre-existing / raced rows using authoritative snapshots
+        const allUpdateValues: Array<ReturnType<typeof buildSeedRowValues>> = [];
+        for (const r of orderedRows) {
+          if (insertedByThisTx.has(r.product_code)) continue;
+          const existing = existingBySku.get(r.product_code);
+          if (!existing) continue;
 
-            if (racedSkus.length > 0) {
-              const racedLocked = await lockMasterProductsForUpdate(tx, racedSkus);
-              for (const row of racedLocked) {
-                existingBySku.set(row.productCode, row);
+          const sourceTimestamp = new Date(r.source_uploaded_at);
+          if (
+            existing.lastSyncedAt &&
+            !Number.isNaN(sourceTimestamp.getTime()) &&
+            sourceTimestamp.getTime() < existing.lastSyncedAt.getTime()
+          ) {
+            skippedStale += 1;
+            continue;
+          }
+
+          const effectiveSyncedAt = Number.isNaN(sourceTimestamp.getTime())
+            ? new Date()
+            : sourceTimestamp;
+          allUpdateValues.push(buildSeedRowValues(r, existing.rowVersion, effectiveSyncedAt));
+        }
+
+        for (let i = 0; i < allUpdateValues.length; i += CHUNK_SIZE) {
+          const updateSlice = allUpdateValues.slice(i, i + CHUNK_SIZE);
+          const updatedRows = await tx
+            .insert(masterProducts)
+            .values(updateSlice)
+            .onConflictDoUpdate({
+              target: masterProducts.productCode,
+              setWhere: sql`${masterProducts.rowVersion} = excluded.row_version`,
+              set: {
+                name: sql`excluded.name`,
+                scanIdentifier: sql`excluded.scan_identifier`,
+                categoryCode: sql`excluded.category_code`,
+                brand: sql`excluded.brand`,
+                color: sql`excluded.color`,
+                size: sql`excluded.size`,
+                lengthMm: sql`excluded.length_mm`,
+                widthMm: sql`excluded.width_mm`,
+                heightMm: sql`excluded.height_mm`,
+                weightG: sql`excluded.weight_g`,
+                basePrice: sql`excluded.base_price`,
+                costPrice: sql`excluded.cost_price`,
+                mrp: sql`excluded.mrp`,
+                enabled: sql`excluded.enabled`,
+                type: sql`excluded.type`,
+                catalogCategory: sql`excluded.catalog_category`,
+                rawData: sql`excluded.raw_data`,
+                isValid: sql`excluded.is_valid`,
+                validationIssues: sql`excluded.validation_issues`,
+                importedFromBatchId: sql`excluded.imported_from_batch_id`,
+                lastSyncedAt: sql`excluded.last_synced_at`,
+                rowVersion: sql`${masterProducts.rowVersion} + 1`,
+              },
+            })
+            .returning({ productCode: masterProducts.productCode });
+
+          if (updatedRows.length !== updateSlice.length) {
+            throw new ApiError(
+              409,
+              "Concurrent modification detected during master product seed backfill.",
+              {
+                code: "STALE_PRODUCT_VERSION",
+                expectedCount: updateSlice.length,
+                actualUpdatedCount: updatedRows.length,
               }
-            }
+            );
           }
 
-          // 3. Update locked existing rows using current snapshot, preserving compliance & manualEditedFields
-          const updateValues: Array<ReturnType<typeof buildSeedRowValues>> = [];
-          for (const r of slice) {
-            const existing = existingBySku.get(r.product_code);
-            if (!existing) continue;
-
-            const sourceTimestamp = new Date(r.source_uploaded_at);
-            if (
-              existing.lastSyncedAt &&
-              !Number.isNaN(sourceTimestamp.getTime()) &&
-              sourceTimestamp.getTime() < existing.lastSyncedAt.getTime()
-            ) {
-              skippedStale += 1;
-              continue;
-            }
-
-            const effectiveSyncedAt = Number.isNaN(sourceTimestamp.getTime())
-              ? new Date()
-              : sourceTimestamp;
-            updateValues.push(buildSeedRowValues(r, existing.rowVersion, effectiveSyncedAt));
-          }
-
-          if (updateValues.length > 0) {
-            const updatedRows = await tx
-              .insert(masterProducts)
-              .values(updateValues)
-              .onConflictDoUpdate({
-                target: masterProducts.productCode,
-                setWhere: sql`${masterProducts.rowVersion} = excluded.row_version`,
-                set: {
-                  name: sql`excluded.name`,
-                  scanIdentifier: sql`excluded.scan_identifier`,
-                  categoryCode: sql`excluded.category_code`,
-                  brand: sql`excluded.brand`,
-                  color: sql`excluded.color`,
-                  size: sql`excluded.size`,
-                  lengthMm: sql`excluded.length_mm`,
-                  widthMm: sql`excluded.width_mm`,
-                  heightMm: sql`excluded.height_mm`,
-                  weightG: sql`excluded.weight_g`,
-                  basePrice: sql`excluded.base_price`,
-                  costPrice: sql`excluded.cost_price`,
-                  mrp: sql`excluded.mrp`,
-                  enabled: sql`excluded.enabled`,
-                  type: sql`excluded.type`,
-                  catalogCategory: sql`excluded.catalog_category`,
-                  rawData: sql`excluded.raw_data`,
-                  isValid: sql`excluded.is_valid`,
-                  validationIssues: sql`excluded.validation_issues`,
-                  importedFromBatchId: sql`excluded.imported_from_batch_id`,
-                  lastSyncedAt: sql`excluded.last_synced_at`,
-                  rowVersion: sql`${masterProducts.rowVersion} + 1`,
-                },
-              })
-              .returning({ productCode: masterProducts.productCode });
-
-            if (updatedRows.length !== updateValues.length) {
-              throw new ApiError(
-                409,
-                "Concurrent modification detected during master product seed backfill.",
-                {
-                  code: "STALE_PRODUCT_VERSION",
-                  expectedCount: updateValues.length,
-                  actualUpdatedCount: updatedRows.length,
-                }
-              );
-            }
-
-            updatedCount += updatedRows.length;
-          }
+          updatedCount += updatedRows.length;
         }
 
         await tx.insert(auditEvents).values({

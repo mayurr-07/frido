@@ -22,10 +22,12 @@ import {
   acquireDocHashLock19403,
   acquireStickerIdentifierLocks19402,
   assertValidUuid,
+  extractPgError,
   lockCsvBatchesForUpdate,
   lockMatchResultsForUpdate,
   lockStickerDocumentsForUpdate,
   lockStickerReferencesForUpdate,
+  MAX_LOCK_ATTEMPTS,
   RetryableLockCoverageError,
   runWithBoundedLockRetry,
   withAppTransaction,
@@ -714,6 +716,73 @@ function toReport(
 }
 
 /* --------------------------------------------------------------- batch write */
+function isCsvBatchCodeUniqueConflict(error: unknown): boolean {
+  const pgErr = extractPgError(error);
+  if (pgErr?.code === "23505" && pgErr.constraint === "csv_batches_code_unique") {
+    return true;
+  }
+  if (error instanceof ApiError && error.details && typeof error.details === "object") {
+    const details = error.details as { code?: unknown; constraint?: unknown };
+    return (
+      details.code === "UNIQUE_VIOLATION" &&
+      details.constraint === "csv_batches_code_unique"
+    );
+  }
+  return false;
+}
+
+async function allocateBatchCodeInTx(
+  tx: Pick<typeof db, "select">,
+  uploadedAt: Date,
+  explicitBatchCode: string | undefined,
+  forceDisambiguate: boolean
+): Promise<string> {
+  if (explicitBatchCode) {
+    if (!forceDisambiguate) {
+      const existingExplicit = await tx
+        .select({ id: csvBatches.id })
+        .from(csvBatches)
+        .where(eq(csvBatches.batchCode, explicitBatchCode))
+        .limit(1);
+      if (!existingExplicit.some((row) => Boolean(row.id))) {
+        return explicitBatchCode;
+      }
+      return `${explicitBatchCode}-${Math.floor(Math.random() * 900 + 100)}`;
+    }
+    return explicitBatchCode;
+  }
+
+  const existing = await tx.select({ count: sql<number>`count(*)::int` }).from(csvBatches);
+  const sequence = (existing[0]?.count ?? 0) + 1;
+  const baseCode = `BATCH-${uploadedAt.getFullYear()}-${String(40 + sequence).padStart(3, "0")}`;
+
+  if (!forceDisambiguate) {
+    const collision = await tx
+      .select({ id: csvBatches.id })
+      .from(csvBatches)
+      .where(eq(csvBatches.batchCode, baseCode))
+      .limit(1);
+    if (!collision.some((row) => Boolean(row.id))) {
+      return baseCode;
+    }
+  }
+
+  for (let saltTry = 0; saltTry < 5; saltTry++) {
+    const suffix = Math.floor(Math.random() * 900 + 100);
+    const candidate = `${baseCode}-${suffix}`;
+    const suffixCollision = await tx
+      .select({ id: csvBatches.id })
+      .from(csvBatches)
+      .where(eq(csvBatches.batchCode, candidate))
+      .limit(1);
+    if (!suffixCollision.some((row) => Boolean(row.id))) {
+      return candidate;
+    }
+  }
+
+  return `${baseCode}-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+}
+
 export async function createBatchFromCsv(options: {
   parsed: ParsedCsv;
   rawCsv: string;
@@ -727,203 +796,222 @@ export async function createBatchFromCsv(options: {
 }): Promise<{ batchCode: string; matchCount: number }> {
   const { parsed, rawCsv, fileSize, user, uploadedAt = new Date(), notes, dbInstance = db } = options;
 
-  const existing = await dbInstance.select({ count: sql<number>`count(*)::int` }).from(csvBatches);
-  const sequence = (existing[0]?.count ?? 0) + 1;
-  let batchCode = options.batchCode ?? `BATCH-${uploadedAt.getFullYear()}-${String(40 + sequence).padStart(3, "0")}`;
-  const collision = await dbInstance
-    .select({ id: csvBatches.id })
-    .from(csvBatches)
-    .where(eq(csvBatches.batchCode, batchCode));
-  if (collision.length > 0) {
-    batchCode = `${batchCode}-${Math.floor(Math.random() * 900 + 100)}`;
+  let attemptsUsed = 0;
+  let forceDisambiguate = false;
+
+  while (attemptsUsed < MAX_LOCK_ATTEMPTS) {
+    try {
+      return await runWithBoundedLockRetry(
+        {
+          op: "csv_batch_import",
+          statementTimeoutMs: 15000,
+          lockTimeoutMs: 10000,
+          maxAttempts: MAX_LOCK_ATTEMPTS - attemptsUsed,
+          dbInstance,
+        },
+        async (tx) => {
+          attemptsUsed += 1;
+
+          const batchCode = await allocateBatchCodeInTx(
+            tx,
+            uploadedAt,
+            options.batchCode,
+            forceDisambiguate
+          );
+
+          // Reload active stickers and mappings inside every transaction attempt so retries
+          // and matching always reflect fresh committed state without adding Tier 0-5 locks.
+          const stickers = await fetchEngineStickers(tx);
+          const mappings = await fetchEngineMappings(tx);
+
+          const [batch] = await tx
+            .insert(csvBatches)
+            .values({
+              batchCode,
+              filename: parsed.filename,
+              fileSize,
+              rawCsv,
+              uploadedBy: user.id,
+              uploadedAt,
+              processingStatus: "processing",
+              batchType: "csv_import",
+              engineVersion: ENGINE_VERSION,
+              totalRows: parsed.totalRows,
+              validRows: parsed.validRows,
+              invalidRows: parsed.invalidRows,
+              notes: notes ?? null,
+              createdAt: uploadedAt,
+            })
+            .returning();
+
+          const CHUNK_SIZE = 500;
+          const insertedMap = new Map<number, string>();
+          if (parsed.rows.length > 0) {
+            for (let i = 0; i < parsed.rows.length; i += CHUNK_SIZE) {
+              const slice = parsed.rows.slice(i, i + CHUNK_SIZE);
+              const insertedRows = await tx
+                .insert(importedProducts)
+                .values(
+                  slice.map((row) => ({
+                    batchId: batch.id,
+                    rowNumber: row.rowNumber,
+                    categoryCode: row.data.categoryCode,
+                    productCode: row.data.productCode || `UNKNOWN-ROW-${row.rowNumber}`,
+                    name: row.data.name,
+                    description: row.data.description,
+                    scanIdentifier: row.data.scanIdentifier,
+                    brand: row.data.brand,
+                    color: row.data.color,
+                    size: row.data.size,
+                    lengthCm: row.data.lengthCm,
+                    widthCm: row.data.widthCm,
+                    heightCm: row.data.heightCm,
+                    weightG: row.data.weightG,
+                    basePrice: row.data.basePrice !== null ? String(row.data.basePrice) : null,
+                    costPrice: row.data.costPrice !== null ? String(row.data.costPrice) : null,
+                    mrp: row.data.mrp !== null ? String(row.data.mrp) : null,
+                    enabled: row.data.enabled,
+                    type: row.data.type,
+                    componentProductCode: row.data.componentProductCode,
+                    catalogCategory: row.data.catalogCategory,
+                    rawData: row.raw,
+                    isValid: row.isValid,
+                    validationIssues: row.issues,
+                  }))
+                )
+                .returning({ id: importedProducts.id, rowNumber: importedProducts.rowNumber });
+
+              for (const r of insertedRows) {
+                insertedMap.set(r.rowNumber, r.id);
+              }
+            }
+          }
+
+          const validRows = parsed.rows.filter((row) => row.isValid);
+          const engineProducts: EngineProduct[] = validRows.map((row) => ({
+            id: insertedMap.get(row.rowNumber) ?? "",
+            rowNumber: row.rowNumber,
+            categoryCode: row.data.categoryCode,
+            productCode: row.data.productCode,
+            name: row.data.name,
+            description: row.data.description,
+            scanIdentifier: row.data.scanIdentifier,
+            brand: row.data.brand,
+            color: row.data.color,
+            size: row.data.size,
+            lengthCm: row.data.lengthCm,
+            widthCm: row.data.widthCm,
+            heightCm: row.data.heightCm,
+            weightG: row.data.weightG,
+            mrp: row.data.mrp,
+            type: row.data.type,
+            catalogCategory: row.data.catalogCategory,
+            cmlNumber: row.data.cmlNumber,
+            isStandard: row.data.isStandard,
+            complianceType: row.data.complianceType,
+            complianceYear: row.data.complianceYear,
+            complianceCategory: row.data.complianceCategory,
+          }));
+
+          await syncMasterProductsFromCsv({
+            executor: tx,
+            parsed,
+            batchId: batch.id,
+            user,
+            syncedAt: uploadedAt,
+          });
+
+          const results = matchBatch(engineProducts, stickers, mappings);
+
+          if (results.length > 0) {
+            for (let i = 0; i < results.length; i += CHUNK_SIZE) {
+              const slice = results.slice(i, i + CHUNK_SIZE);
+              await tx.insert(matchResults).values(
+                slice.map((result) => ({
+                  batchId: batch.id,
+                  productId: result.productId,
+                  stickerId: result.stickerId,
+                  candidateStickerIds: result.candidateStickerIds,
+                  status: result.status,
+                  matchType: result.matchType,
+                  ruleId: result.ruleId,
+                  ruleApplied: result.ruleApplied,
+                  engineVersion: ENGINE_VERSION,
+                  reviewReason: result.reviewReason,
+                  conflictWarnings: result.conflictWarnings,
+                  evidence: result.evidence,
+                  attributeComparisons: result.attributeComparisons,
+                  reviewState: "pending",
+                  lastUpdated: uploadedAt,
+                }))
+              );
+            }
+          }
+
+          const counts = {
+            confirmedCount: results.filter((r) => r.status === "confirmed").length,
+            needsReviewCount: results.filter((r) => r.status === "needs_review").length,
+            conflictCount: results.filter((r) => r.status === "conflict").length,
+            unmatchedCount: results.filter((r) => r.status === "unmatched").length,
+          };
+
+          await tx
+            .update(csvBatches)
+            .set({ ...counts, processingStatus: "completed" })
+            .where(eq(csvBatches.id, batch.id));
+
+          await tx.insert(processingRuns).values({
+            batchId: batch.id,
+            engineVersion: ENGINE_VERSION,
+            startedAt: uploadedAt,
+            finishedAt: new Date(),
+            status: "completed",
+            stats: { ...counts, invalidRows: parsed.invalidRows },
+          });
+
+          if (!options.skipAudit) {
+            await tx.insert(auditEvents).values([
+              {
+                actorId: user.id,
+                actorName: user.displayName,
+                type: "csv_uploaded",
+                title: "Item Master CSV uploaded",
+                description: `${parsed.filename} imported as ${batchCode} (${parsed.totalRows} rows).`,
+                batchId: batch.id,
+                createdAt: uploadedAt,
+              },
+              {
+                actorId: user.id,
+                actorName: user.displayName,
+                type: "matching_completed",
+                title: `Matching completed for ${batchCode}`,
+                description: `${results.length} valid rows classified with engine ${ENGINE_VERSION}; ${counts.confirmedCount} confirmed, ${counts.needsReviewCount} needs review, ${counts.conflictCount} conflicts, ${counts.unmatchedCount} unmatched.`,
+                batchId: batch.id,
+                createdAt: uploadedAt,
+              },
+            ]);
+          }
+
+          return { batchCode, matchCount: results.length };
+        }
+      );
+    } catch (error) {
+      if (!options.batchCode && isCsvBatchCodeUniqueConflict(error) && attemptsUsed < MAX_LOCK_ATTEMPTS) {
+        forceDisambiguate = true;
+        const jitterMs = 15 + Math.floor(Math.random() * 36);
+        await new Promise<void>((resolve) => setTimeout(resolve, jitterMs));
+        continue;
+      }
+      throw error;
+    }
   }
 
-  const stickers = await fetchEngineStickers(dbInstance);
-  const mappings = await fetchEngineMappings(dbInstance);
-
-  const result = await runWithBoundedLockRetry(
-    {
-      op: "csv_batch_import",
-      statementTimeoutMs: 15000,
-      lockTimeoutMs: 10000,
-      dbInstance,
-    },
-    async (tx) => {
-    const [batch] = await tx
-      .insert(csvBatches)
-      .values({
-        batchCode,
-        filename: parsed.filename,
-        fileSize,
-        rawCsv,
-        uploadedBy: user.id,
-        uploadedAt,
-        processingStatus: "processing",
-        batchType: "csv_import",
-        engineVersion: ENGINE_VERSION,
-        totalRows: parsed.totalRows,
-        validRows: parsed.validRows,
-        invalidRows: parsed.invalidRows,
-        notes: notes ?? null,
-        createdAt: uploadedAt,
-      })
-      .returning();
-
-    const CHUNK_SIZE = 500;
-    const insertedMap = new Map<number, string>();
-    if (parsed.rows.length > 0) {
-      for (let i = 0; i < parsed.rows.length; i += CHUNK_SIZE) {
-        const slice = parsed.rows.slice(i, i + CHUNK_SIZE);
-        const insertedRows = await tx
-          .insert(importedProducts)
-          .values(
-            slice.map((row) => ({
-              batchId: batch.id,
-              rowNumber: row.rowNumber,
-              categoryCode: row.data.categoryCode,
-              productCode: row.data.productCode || `UNKNOWN-ROW-${row.rowNumber}`,
-              name: row.data.name,
-              description: row.data.description,
-              scanIdentifier: row.data.scanIdentifier,
-              brand: row.data.brand,
-              color: row.data.color,
-              size: row.data.size,
-              lengthCm: row.data.lengthCm,
-              widthCm: row.data.widthCm,
-              heightCm: row.data.heightCm,
-              weightG: row.data.weightG,
-              basePrice: row.data.basePrice !== null ? String(row.data.basePrice) : null,
-              costPrice: row.data.costPrice !== null ? String(row.data.costPrice) : null,
-              mrp: row.data.mrp !== null ? String(row.data.mrp) : null,
-              enabled: row.data.enabled,
-              type: row.data.type,
-              componentProductCode: row.data.componentProductCode,
-              catalogCategory: row.data.catalogCategory,
-              rawData: row.raw,
-              isValid: row.isValid,
-              validationIssues: row.issues,
-            }))
-          )
-          .returning({ id: importedProducts.id, rowNumber: importedProducts.rowNumber });
-
-        for (const r of insertedRows) {
-          insertedMap.set(r.rowNumber, r.id);
-        }
-      }
-    }
-
-    const validRows = parsed.rows.filter((row) => row.isValid);
-    const engineProducts: EngineProduct[] = validRows.map((row) => ({
-      id: insertedMap.get(row.rowNumber) ?? "",
-      rowNumber: row.rowNumber,
-      categoryCode: row.data.categoryCode,
-      productCode: row.data.productCode,
-      name: row.data.name,
-      description: row.data.description,
-      scanIdentifier: row.data.scanIdentifier,
-      brand: row.data.brand,
-      color: row.data.color,
-      size: row.data.size,
-      lengthCm: row.data.lengthCm,
-      widthCm: row.data.widthCm,
-      heightCm: row.data.heightCm,
-      weightG: row.data.weightG,
-      mrp: row.data.mrp,
-      type: row.data.type,
-      catalogCategory: row.data.catalogCategory,
-      cmlNumber: row.data.cmlNumber,
-      isStandard: row.data.isStandard,
-      complianceType: row.data.complianceType,
-      complianceYear: row.data.complianceYear,
-      complianceCategory: row.data.complianceCategory,
-    }));
-
-    const syncStats = await syncMasterProductsFromCsv({
-      executor: tx,
-      parsed,
-      batchId: batch.id,
-      user,
-      syncedAt: uploadedAt,
-    });
-
-    const results = matchBatch(engineProducts, stickers, mappings);
-
-    if (results.length > 0) {
-      for (let i = 0; i < results.length; i += CHUNK_SIZE) {
-        const slice = results.slice(i, i + CHUNK_SIZE);
-        await tx.insert(matchResults).values(
-          slice.map((result) => ({
-            batchId: batch.id,
-            productId: result.productId,
-            stickerId: result.stickerId,
-            candidateStickerIds: result.candidateStickerIds,
-            status: result.status,
-            matchType: result.matchType,
-            ruleId: result.ruleId,
-            ruleApplied: result.ruleApplied,
-            engineVersion: ENGINE_VERSION,
-            reviewReason: result.reviewReason,
-            conflictWarnings: result.conflictWarnings,
-            evidence: result.evidence,
-            attributeComparisons: result.attributeComparisons,
-            reviewState: "pending",
-            lastUpdated: uploadedAt,
-          }))
-        );
-      }
-    }
-
-    const counts = {
-      confirmedCount: results.filter((r) => r.status === "confirmed").length,
-      needsReviewCount: results.filter((r) => r.status === "needs_review").length,
-      conflictCount: results.filter((r) => r.status === "conflict").length,
-      unmatchedCount: results.filter((r) => r.status === "unmatched").length,
-    };
-
-    await tx
-      .update(csvBatches)
-      .set({ ...counts, processingStatus: "completed" })
-      .where(eq(csvBatches.id, batch.id));
-
-    await tx.insert(processingRuns).values({
-      batchId: batch.id,
-      engineVersion: ENGINE_VERSION,
-      startedAt: uploadedAt,
-      finishedAt: new Date(),
-      status: "completed",
-      stats: { ...counts, invalidRows: parsed.invalidRows },
-    });
-
-    if (!options.skipAudit) {
-      await tx.insert(auditEvents).values([
-        {
-          actorId: user.id,
-          actorName: user.displayName,
-          type: "csv_uploaded",
-          title: "Item Master CSV uploaded",
-          description: `${parsed.filename} imported as ${batchCode} (${parsed.totalRows} rows).`,
-          batchId: batch.id,
-          createdAt: uploadedAt,
-        },
-        {
-          actorId: user.id,
-          actorName: user.displayName,
-          type: "matching_completed",
-          title: `Matching completed for ${batchCode}`,
-          description: `${results.length} valid rows classified with engine ${ENGINE_VERSION}; ${counts.confirmedCount} confirmed, ${counts.needsReviewCount} needs review, ${counts.conflictCount} conflicts, ${counts.unmatchedCount} unmatched.`,
-          batchId: batch.id,
-          createdAt: uploadedAt,
-        },
-      ]);
-    }
-
-    return { batchCode, matchCount: results.length };
-  });
-
-  return result;
+  throw new ApiError(409, "Unable to allocate a unique CSV batch code after retries");
 }
 
-export async function fetchEngineStickers(executor: typeof db = db): Promise<EngineSticker[]> {
+export async function fetchEngineStickers(
+  executor: Pick<typeof db, "select"> = db
+): Promise<EngineSticker[]> {
   const rows = await executor
     .select({ sticker: stickerReferences })
     .from(stickerReferences)
@@ -949,7 +1037,9 @@ export async function fetchEngineStickers(executor: typeof db = db): Promise<Eng
   }));
 }
 
-async function fetchEngineMappings(executor: typeof db = db): Promise<EngineMapping[]> {
+async function fetchEngineMappings(
+  executor: Pick<typeof db, "select"> = db
+): Promise<EngineMapping[]> {
   const rows = await executor.select().from(productFamilyMappings);
   return rows.map((row) => ({
     id: row.id,
