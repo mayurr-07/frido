@@ -49,6 +49,237 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Sticker & barcode generator: physical preview and printer dimensions. */
+.preview-hidden {
+  display: none !important;
+}
+
+.sticker-generator-sheet {
+  box-sizing: border-box;
+  width: 4in;
+  height: 6in;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.34in;
+  overflow: hidden;
+  padding: 0.06in 0.22in;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+}
+
+.sticker-generator-sheet.sheet-has-compliance {
+  gap: 0.14in;
+}
+
+.sticker-sheet-inner {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.34in;
+  transform-origin: top center;
+}
+
+.sticker-generator-sheet.sheet-has-compliance .sticker-sheet-inner {
+  gap: 0.14in;
+}
+
+.sticker-generator-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  border: 0.9px solid #000;
+  color: #000;
+  font-family: "Arial Narrow", Arial, Helvetica, sans-serif;
+}
+
+.sticker-generator-table td {
+  width: 66%;
+  border: 0.8px solid #000;
+  padding: 2px 4.2px;
+  font-size: 7.5pt;
+  font-weight: 600;
+  line-height: 1.13;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+.sticker-generator-table td:first-child {
+  width: 34%;
+}
+
+.sticker-generator-table td.sticker-qty {
+  padding: 10px 4px;
+  font-size: 8.5pt;
+  font-weight: 700;
+  text-align: center;
+}
+
+.sticker-generator-table.has-compliance td {
+  padding: 1.5px 4.2px;
+  line-height: 1.11;
+}
+
+.sticker-generator-table.has-compliance td.sticker-qty {
+  padding: 7px 4px;
+}
+
+.sticker-address {
+  font-size: 7.2pt !important;
+  line-height: 1.09 !important;
+}
+
+.sticker-care {
+  font-size: 6.4pt !important;
+  line-height: 1.07 !important;
+  letter-spacing: -0.1px;
+  text-align: justify;
+}
+
+.barcode-label-preview {
+  box-sizing: border-box;
+  width: 75mm;
+  height: 26mm;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: var(--barcode-align, center);
+  overflow: hidden;
+  padding: 2mm 3.5mm;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  color: #000;
+  font-family: "Courier New", Courier, monospace;
+}
+
+.barcode-inner {
+  width: var(--barcode-width, 72%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.7mm;
+  transform: translate(var(--barcode-x, 0mm), var(--barcode-y, 0mm));
+}
+
+.barcode-heading {
+  width: 100%;
+  font-size: 7.2pt;
+  font-weight: 700;
+  line-height: 1.05;
+  white-space: nowrap;
+}
+
+.barcode-svg {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.barcode-svg svg {
+  width: 100%;
+  height: var(--barcode-height, 9.5mm);
+  display: block;
+}
+
+.barcode-human-readable {
+  width: 100%;
+  font-size: 11.5pt;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: 0.8px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+@page {
+  size: 4in 6in;
+  margin: 0;
+}
+
+@media print {
+  @page {
+    margin: 0;
+  }
+
+  .print-sticker-generator #workspace-scroll-container,
+  .print-barcode-generator #workspace-scroll-container {
+    position: static !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .print-sticker-generator #workspace-scroll-container main,
+  .print-barcode-generator #workspace-scroll-container main {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .print-sticker-generator aside,
+  .print-barcode-generator aside,
+  .print-sticker-generator header,
+  .print-barcode-generator header,
+  .sticker-gen-topbar,
+  .sticker-gen-controls,
+  .print-sticker-generator .sticker-preview-card > :not(.sticker-preview-canvas),
+  .print-barcode-generator .sticker-preview-card > :not(.sticker-preview-canvas) {
+    display: none !important;
+  }
+
+  .print-sticker-generator .sticker-gen-root,
+  .print-barcode-generator .sticker-gen-root,
+  .print-sticker-generator .sticker-preview-card,
+  .print-barcode-generator .sticker-preview-card,
+  .sticker-preview-canvas {
+    display: block !important;
+    width: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: #fff !important;
+    box-shadow: none !important;
+  }
+
+  .print-sticker-generator .sticker-generator-sheet {
+    width: 4in !important;
+    height: 6in !important;
+    gap: 0.34in;
+    padding: 0.06in 0.22in;
+    box-shadow: none !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .print-sticker-generator .sticker-generator-sheet.sheet-has-compliance {
+    gap: 0.14in;
+  }
+
+  .print-barcode-generator .sticker-generator-sheet,
+  .print-sticker-generator .barcode-label-preview {
+    display: none !important;
+  }
+
+  .print-barcode-generator .barcode-label-preview {
+    display: flex !important;
+    width: 75mm !important;
+    height: 26mm !important;
+    padding: 1.8mm 3.5mm;
+    border: 0 !important;
+    box-shadow: none !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+}
+
 /* Refined enterprise scrollbar */
 ::-webkit-scrollbar {
   width: 7px;

@@ -4,6 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Barcode,
   BookMarked,
   ChevronLeft,
   ChevronRight,
@@ -64,6 +65,12 @@ export function AppSidebar({
           icon: ClipboardCheck,
           badge: pendingReviewCount > 0 ? pendingReviewCount : undefined,
         },
+      ],
+    },
+    {
+      title: "PRINTING",
+      items: [
+        { label: "Sticker & Barcode Generator", href: "/sticker-generator", icon: Barcode },
       ],
     },
     {
