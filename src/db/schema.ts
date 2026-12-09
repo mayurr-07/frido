@@ -575,6 +575,80 @@ export const attributeEditHistory = pgTable(
   ]
 );
 
+/* ------------------------------------------- workbook import & queue tables */
+export const workbookImportSessions = pgTable(
+  "workbook_import_sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    fileHash: text("file_hash").notNull(),
+    filename: text("filename").notNull(),
+    fileSize: integer("file_size").notNull(),
+    status: text("status").notNull().default("preview"), // preview | in_progress | completed | failed
+    sheetSummary: jsonb("sheet_summary")
+      .$type<Array<{ name: string; rowCount: number; headers: string[]; role: string }>>()
+      .notNull()
+      .default([]),
+    columnMappings: jsonb("column_mappings")
+      .$type<Record<string, string>>()
+      .notNull()
+      .default({}),
+    unknownColumns: jsonb("unknown_columns").$type<string[]>().notNull().default([]),
+    parsedRows: jsonb("parsed_rows")
+      .$type<Array<Record<string, unknown>>>()
+      .notNull()
+      .default([]),
+    vendorRows: jsonb("vendor_rows")
+      .$type<Array<Record<string, unknown>>>()
+      .notNull()
+      .default([]),
+    reconciliationSummary: jsonb("reconciliation_summary")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    resolutions: jsonb("resolutions")
+      .$type<Record<string, "skip" | "use_incoming">>()
+      .notNull()
+      .default({}),
+    processedSkus: jsonb("processed_skus").$type<string[]>().notNull().default([]),
+    importedCount: integer("imported_count").notNull().default(0),
+    updatedCount: integer("updated_count").notNull().default(0),
+    skippedCount: integer("skipped_count").notNull().default(0),
+    errorCount: integer("error_count").notNull().default(0),
+    lastError: text("last_error"),
+    batchId: uuid("batch_id").references(() => csvBatches.id, { onDelete: "set null" }),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdByName: text("created_by_name").notNull().default("System"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("workbook_import_sessions_hash_idx").on(t.fileHash),
+    index("workbook_import_sessions_status_idx").on(t.status, t.updatedAt),
+  ]
+);
+
+export const attentionQueueResolutions = pgTable(
+  "attention_queue_resolutions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    issueKey: text("issue_key").notNull(),
+    issueType: text("issue_type").notNull(),
+    entityType: text("entity_type").notNull(),
+    entityKey: text("entity_key").notNull(),
+    status: text("status").notNull().default("open"), // open | deferred | resolved
+    note: text("note"),
+    resolvedBy: uuid("resolved_by").references(() => users.id, { onDelete: "set null" }),
+    resolvedByName: text("resolved_by_name"),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("attention_queue_issue_key_unique").on(t.issueKey),
+    index("attention_queue_status_idx").on(t.status, t.issueType),
+  ]
+);
+
 export type UserRow = typeof users.$inferSelect;
 export type VendorCmlRecordRow = typeof vendorCmlRecords.$inferSelect;
 export type StickerDocumentRow = typeof stickerDocuments.$inferSelect;
@@ -588,3 +662,5 @@ export type ReportRow = typeof reports.$inferSelect;
 export type MasterProductRow = typeof masterProducts.$inferSelect;
 export type CustomStickerTemplateRow = typeof customStickerTemplates.$inferSelect;
 export type AttributeEditHistoryRow = typeof attributeEditHistory.$inferSelect;
+export type WorkbookImportSessionRow = typeof workbookImportSessions.$inferSelect;
+export type AttentionQueueResolutionRow = typeof attentionQueueResolutions.$inferSelect;

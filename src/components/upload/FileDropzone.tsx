@@ -99,7 +99,7 @@ export function FileDropzone({
       <input
         ref={inputRef}
         type="file"
-        accept=".csv,text/csv"
+        accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         className="hidden"
         onChange={(event) => {
           handleFiles(event.target.files);
@@ -112,11 +112,13 @@ export function FileDropzone({
       </div>
 
       <h3 className="mt-4 text-base font-semibold text-[#171717]">
-        {isDragging ? "Drop your Item Master CSV here" : "Drag and drop the Item Master CSV"}
+        {isDragging
+          ? "Drop your Item Master CSV or Excel workbook here"
+          : "Drag and drop the Item Master CSV or Excel (.xlsx)"}
       </h3>
       <p className="mt-1 max-w-md text-sm text-[#666666]">
-        The full Item Master schema is imported and validated on the server against the
-        permanent sticker reference library. Every upload creates a new immutable batch.
+        The Item Master is inspected and validated on the server before saving. Existing SKU
+        records are never silently overwritten; conflicts are shown field-by-field for review.
       </p>
 
       <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
@@ -137,10 +139,9 @@ export function FileDropzone({
       </div>
 
       <p className="mt-4 text-xs text-[#929292]">
-        Accepted format: <strong className="font-medium text-[#666666]">.csv</strong> · Max
-        upload size:{" "}
-        <strong className="font-medium text-[#666666]">{formatBytes(MAX_UPLOAD_BYTES)}</strong>{" "}
-        · UTF-8 with or without BOM
+        Accepted formats: <strong className="font-medium text-[#666666]">.csv</strong>,{" "}
+        <strong className="font-medium text-[#666666]">.xlsx</strong> · Max upload size:{" "}
+        <strong className="font-medium text-[#666666]">{formatBytes(MAX_UPLOAD_BYTES)}</strong>
       </p>
 
       {errorMessage && (

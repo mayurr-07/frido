@@ -20,7 +20,7 @@ export function PageHeader({ title, subtitle, actions, meta }: PageHeaderProps) 
         {meta && <div className="mt-3 flex flex-wrap items-center gap-2">{meta}</div>}
       </div>
       {actions && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2.5">{actions}</div>
+        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2.5 md:shrink-0">{actions}</div>
       )}
     </div>
   );

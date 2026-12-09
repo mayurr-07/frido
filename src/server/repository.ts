@@ -1037,7 +1037,7 @@ export async function fetchEngineStickers(
   }));
 }
 
-async function fetchEngineMappings(
+export async function fetchEngineMappings(
   executor: Pick<typeof db, "select"> = db
 ): Promise<EngineMapping[]> {
   const rows = await executor.select().from(productFamilyMappings);

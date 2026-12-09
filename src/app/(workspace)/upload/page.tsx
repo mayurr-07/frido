@@ -19,6 +19,10 @@ import { FileDropzone } from "@/components/upload/FileDropzone";
 import { ValidationSummary } from "@/components/upload/ValidationSummary";
 import { SkuBarcodeFlow } from "@/components/upload/SkuBarcodeFlow";
 import {
+  ExcelWorkbookFlow,
+  type ExcelPreviewPayload,
+} from "@/components/upload/ExcelWorkbookFlow";
+import {
   CsvStructureError,
   SAMPLE_ITEM_MASTER_CSV,
   parseItemMasterCsv,
@@ -32,13 +36,14 @@ type ActiveTab = "csv" | "barcode";
 
 export default function UploadPage() {
   const router = useRouter();
-  const { uploadCsvFile, engineVersion } = useFridoStore();
+  const { uploadCsvFile, engineVersion, refresh } = useFridoStore();
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("barcode");
 
-  // CSV tab state
+  // CSV / XLSX tab state
   const [stage, setStage] = useState<Stage>("empty");
   const [parsed, setParsed] = useState<ParsedCsv | null>(null);
+  const [excelPreview, setExcelPreview] = useState<ExcelPreviewPayload | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
@@ -59,6 +64,7 @@ export default function UploadPage() {
   const reset = () => {
     setStage("empty");
     setParsed(null);
+    setExcelPreview(null);
     setFile(null);
     setErrorMessage(null);
     setProgress(0);
@@ -68,9 +74,43 @@ export default function UploadPage() {
   const previewFile = async (candidate: File) => {
     setErrorMessage(null);
     setResultBatch(null);
-    if (!candidate.name.toLowerCase().endsWith(".csv")) {
+    setExcelPreview(null);
+    setParsed(null);
+    const lowerName = candidate.name.toLowerCase();
+
+    if (lowerName.endsWith(".xlsx")) {
+      setFile(candidate);
+      setStage("uploading");
+      setProgress(40);
+      try {
+        const formData = new FormData();
+        formData.append("file", candidate);
+        const res = await fetch("/api/imports/excel/preview", {
+          method: "POST",
+          body: formData,
+        });
+        const payload = (await res.json()) as ExcelPreviewPayload & { error?: string };
+        if (!res.ok) {
+          throw new Error(payload.error ?? "The Excel workbook could not be parsed.");
+        }
+        setProgress(100);
+        setExcelPreview(payload);
+        setStage("preview");
+      } catch (error) {
+        setFile(null);
+        setExcelPreview(null);
+        setProgress(0);
+        setStage("error");
+        setErrorMessage(
+          error instanceof Error ? error.message : "The Excel workbook could not be parsed."
+        );
+      }
+      return;
+    }
+
+    if (!lowerName.endsWith(".csv")) {
       setStage("error");
-      setErrorMessage("Unsupported file type. Upload the Item Master as a .csv file.");
+      setErrorMessage("Unsupported file type. Upload the Item Master as a .csv or .xlsx file.");
       return;
     }
     try {
@@ -139,7 +179,7 @@ export default function UploadPage() {
     >
       <PageHeader
         title="Upload & Labels"
-        subtitle="Generate barcode labels for any SKU, or import a new Item Master CSV to run sticker matching."
+        subtitle="Generate barcode labels for any SKU, or import an Item Master CSV / Excel workbook."
         meta={
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[#EAEAE7] bg-white px-3 py-1 text-xs font-medium text-[#666666]">
             <ShieldCheck className="h-3.5 w-3.5 text-[#16834A]" />
@@ -186,7 +226,7 @@ export default function UploadPage() {
           ].join(" ")}
         >
           <Upload className="h-4 w-4" />
-          Import Item Master CSV
+          Import Item Master (CSV / Excel)
         </button>
       </div>
 
@@ -263,6 +303,16 @@ export default function UploadPage() {
                 </div>
               </div>
             </div>
+          )}
+
+          {excelPreview && (
+            <ExcelWorkbookFlow
+              preview={excelPreview}
+              onReset={reset}
+              onCompleted={() => {
+                void refresh();
+              }}
+            />
           )}
 
           {parsed && stage !== "uploading" && stage !== "complete" && (

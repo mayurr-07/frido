@@ -384,4 +384,41 @@
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }
+
+  #frido-print-portal .batch-generator-sheet-page {
+    width: 4in !important;
+    height: 6in !important;
+    padding: 0.06in 0.22in !important;
+    box-shadow: none !important;
+    border: 0 !important;
+    margin: 0 !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  #frido-print-portal .batch-generator-sheet-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  #frido-print-portal .batch-barcode-label-page {
+    display: flex !important;
+    width: 75mm !important;
+    height: 26mm !important;
+    padding: 1.8mm 3.5mm !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    margin: 0 !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  #frido-print-portal .batch-barcode-label-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
 }

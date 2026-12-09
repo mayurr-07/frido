@@ -31,12 +31,18 @@ import { TableLoadingSkeleton } from "@/components/shared/LoadingSkeleton";
 import { StickerDetailDrawer } from "@/components/stickers/StickerDetailDrawer";
 import { StickerPreviewModal } from "@/components/stickers/StickerPreviewModal";
 import { ComplianceEditModal } from "@/components/shared/ComplianceEditModal";
+import { NeedsAttentionPanel } from "@/components/matching/NeedsAttentionPanel";
 import { compareProductWithSticker } from "@/server/matching/fieldComparator";
 import { cn, formatCurrency, formatDateTime } from "@/lib/utils";
 
 function ReviewMatchesContent() {
   const searchParams = useSearchParams();
   const paramMatchId = searchParams.get("match");
+  const paramTab = searchParams.get("tab");
+
+  const [workspaceView, setWorkspaceView] = useState<"matches" | "attention">(
+    paramTab === "attention" ? "attention" : "matches"
+  );
 
   const {
     matches,
@@ -232,6 +238,66 @@ function ReviewMatchesContent() {
   };
 
 
+  const viewSwitcher = (
+    <div className="flex gap-1 rounded-xl border border-[#EAEAE7] bg-[#FAFAF8] p-1">
+      <button
+        type="button"
+        onClick={() => setWorkspaceView("matches")}
+        className={cn(
+          "flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors",
+          workspaceView === "matches"
+            ? "bg-white text-[#171717] shadow-xs"
+            : "text-[#666666] hover:text-[#171717]"
+        )}
+      >
+        Match Review
+        {batchReviewCount > 0 && (
+          <span className="rounded-full bg-[#FFF6DF] px-1.5 py-0.5 text-[10px] font-semibold text-[#B67C0A] tabular-nums">
+            {batchReviewCount}
+          </span>
+        )}
+      </button>
+      <button
+        type="button"
+        onClick={() => setWorkspaceView("attention")}
+        className={cn(
+          "flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors",
+          workspaceView === "attention"
+            ? "bg-white text-[#171717] shadow-xs"
+            : "text-[#666666] hover:text-[#171717]"
+        )}
+      >
+        Needs Attention Queue
+      </button>
+    </div>
+  );
+
+  if (workspaceView === "attention") {
+    return (
+      <motion.div
+        initial={{ opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.2 }}
+        className="space-y-6"
+      >
+        <PageHeader
+          title="Review & Needs Attention"
+          subtitle="Unified work queue for uncategorized SKUs, missing required fields, conflicting workbook values, duplicate stickers, and vendor CM/L conflicts."
+          actions={
+            <Link
+              href="/matching-results"
+              className="rounded-[9px] border border-[#DCDCD7] bg-white px-4 py-2 text-xs font-semibold text-[#171717] hover:bg-[#F5F5F2]"
+            >
+              Back to Matching Results
+            </Link>
+          }
+        />
+        {viewSwitcher}
+        <NeedsAttentionPanel />
+      </motion.div>
+    );
+  }
+
   if (!currentMatch) {
     return (
       <motion.div
@@ -252,6 +318,7 @@ function ReviewMatchesContent() {
             </Link>
           }
         />
+        {viewSwitcher}
         <EmptyState
           icon={ShieldCheck}
           title="All review items in this batch are resolved"
@@ -395,6 +462,7 @@ function ReviewMatchesContent() {
           </div>
         }
       />
+      {viewSwitcher}
 
       {/* Queue Navigator Bar */}
       <div className="flex flex-col justify-between gap-3 rounded-2xl border border-[#EAEAE7] bg-white px-4 py-3 sm:flex-row sm:items-center">

@@ -1,8 +1,9 @@
 /**
  * GET /api/products/[sku]
  *
- * Returns full master product details including rawData for a given SKU.
- * Used by sticker candidate resolution and field comparison.
+ * Returns master product details including rawData for a given SKU.
+ * Pass `?detail=full` for full Product Details & History provenance, linked
+ * stickers, vendor/CM-L records, match decisions, and audit history.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
@@ -10,18 +11,24 @@ import { db } from "@/db";
 import { masterProducts } from "@/db/schema";
 import { apiErrorResponse, requireUser } from "@/server/auth";
 import { decodeSkuParam } from "@/server/errors";
+import { getProductFullDetail } from "@/server/productDetail";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ sku: string }> }
 ) {
   try {
     await requireUser();
     const { sku: rawSku } = await params;
-    const sku = decodeSkuParam(rawSku);
 
+    if (request.nextUrl.searchParams.get("detail") === "full") {
+      const fullDetail = await getProductFullDetail(rawSku);
+      return NextResponse.json(fullDetail);
+    }
+
+    const sku = decodeSkuParam(rawSku);
     const rows = await db
       .select()
       .from(masterProducts)

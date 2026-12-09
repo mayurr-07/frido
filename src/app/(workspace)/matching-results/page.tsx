@@ -453,7 +453,7 @@ function MatchingResultsContent() {
           )
         }
         actions={
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2.5">
             <select
               aria-label="Select Item Master Batch"
               value={currentBatch?.id ?? ""}
@@ -470,7 +470,7 @@ function MatchingResultsContent() {
                   });
                 }
               }}
-              className="h-10 rounded-[9px] border border-[#DCDCD7] bg-white px-3 text-xs font-medium text-[#171717] focus:border-[#171717] focus:outline-none"
+              className="h-10 w-full max-w-full min-w-0 rounded-[9px] border border-[#DCDCD7] bg-white px-3 text-xs font-medium text-[#171717] focus:border-[#171717] focus:outline-none sm:w-auto sm:max-w-xs"
             >
               {batches.map((b) => (
                 <option key={b.id} value={b.id}>

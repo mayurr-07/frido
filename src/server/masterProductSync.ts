@@ -97,7 +97,7 @@ export function computeMergedComplianceFields(
   return { values, auditLogs };
 }
 
-function buildMasterUpsertRow(
+export function buildMasterUpsertRow(
   row: ParsedCsv["rows"][number],
   mergedValues: Record<ComplianceFieldKey, string | null>,
   batchId: string,
